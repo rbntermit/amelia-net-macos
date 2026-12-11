@@ -100,7 +100,7 @@ sign() {
 
 for name in AmeliaNet amelia-core amelia-proxy-watchdog; do
     lipo -create "$work/arm64/$name" "$work/x86_64/$name" -output "$mac/$name"
-    lipo -verify_arch arm64 x86_64 "$mac/$name"
+    lipo "$mac/$name" -verify_arch arm64 x86_64
 done
 sign "$mac/amelia-core"
 sign "$mac/amelia-proxy-watchdog"
@@ -115,7 +115,7 @@ if [[ "${AMELIA_ENABLE_VPN:-0}" == 1 ]]; then
     sed "s/TEAMID/$AMELIA_TEAM_ID/g" Config/Tunnel.entitlements > "$staging/tunnel.entitlements"
     sed "s/TEAMID/$AMELIA_TEAM_ID/g" Config/App-VPN.entitlements > "$staging/app.entitlements"
     lipo -create "$work/arm64/$tunnel_id" "$work/x86_64/$tunnel_id" -output "$tunnel/MacOS/$tunnel_id"
-    lipo -verify_arch arm64 x86_64 "$tunnel/MacOS/$tunnel_id"
+    lipo "$tunnel/MacOS/$tunnel_id" -verify_arch arm64 x86_64
     sign --entitlements "$staging/tunnel.entitlements" "${tunnel%/Contents}"
     sign --entitlements "$staging/app.entitlements" "$bundle"
 else

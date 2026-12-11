@@ -8,7 +8,7 @@ trap 'rm -rf -- "$work"' EXIT
 
 codesign --verify --deep --strict "$app"
 for binary in AmeliaNet amelia-core amelia-proxy-watchdog; do
-    lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$binary"
+    lipo "$app/Contents/MacOS/$binary" -verify_arch arm64 x86_64
 done
 xcrun swiftc -swift-version 5 -parse-as-library Sources/Shared/*.swift Tests/MacChecks.swift -o "$work/checks"
 "$work/checks" "$app"
