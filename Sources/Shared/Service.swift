@@ -2,6 +2,7 @@ import CFNetwork
 import CryptoKit
 import Darwin
 import Foundation
+import Network
 
 struct ExitAnswer: Decodable, Equatable, Sendable {
     let ok: Bool
@@ -76,10 +77,18 @@ enum AmeliaService {
         case .direct: settings.connectionProxyDictionary = disabled
         case .system: break
         case .proxy(let port):
-            settings.connectionProxyDictionary = disabled.merging([
-                "HTTPEnable": 1, "HTTPSEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPSProxy": "127.0.0.1",
-                "HTTPPort": port, "HTTPSPort": port, "ExcludeSimpleHostnames": 0, "ExceptionsList": []
-            ]) { _, new in new }
+            if #available(macOS 14, *) {
+                guard let number = UInt16(exactly: port), let proxyPort = NWEndpoint.Port(rawValue: number) else {
+                    throw AmeliaError.request
+                }
+                let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: proxyPort)
+                settings.proxyConfigurations = [ProxyConfiguration(httpCONNECTProxy: endpoint)]
+            } else {
+                settings.connectionProxyDictionary = disabled.merging([
+                    "HTTPEnable": 1, "HTTPSEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPSProxy": "127.0.0.1",
+                    "HTTPPort": port, "HTTPSPort": port, "ExcludeSimpleHostnames": 0, "ExceptionsList": []
+                ]) { _, new in new }
+            }
         }
         let session = URLSession(configuration: settings, delegate: NoRedirect(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }

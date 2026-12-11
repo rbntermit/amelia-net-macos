@@ -89,7 +89,7 @@ struct MacChecks {
         listener.newConnectionHandler = { connection in
             connection.start(queue: queue)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
-                let response = Data("HTTP/1.1 204 No Content\r\nConnection: close\r\nX-Amelia-Fixture: loopback\r\n\r\n".utf8)
+                let response = Data("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 7\r\n\r\nfixture".utf8)
                 connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
             }
         }
@@ -99,6 +99,9 @@ struct MacChecks {
             try await Task.sleep(for: .milliseconds(50))
         }
         guard let origin = listener.port?.rawValue else { throw AmeliaError.request }
+        let local = URL(string: "http://127.0.0.1:\(origin)/")!
+        let (direct, directResponse) = try await AmeliaService.request(local, route: .direct, timeout: 5)
+        expect(direct == Data("fixture".utf8), "loopback origin responded (HTTP \(directResponse.statusCode))")
         let proxy = try unusedLoopbackPort()
         let config: [String: Any] = [
             "log": ["loglevel": "none"],
@@ -111,8 +114,8 @@ struct MacChecks {
         let byte = try stdout.fileHandleForReading.read(upToCount: 1)
         expect(byte == Data([1]), "core signals listener readiness")
         let url = URL(string: "http://fixture.example.invalid/")!
-        let (_, response) = try await AmeliaService.request(url, route: .proxy(proxy), timeout: 5)
-        expect(response.value(forHTTPHeaderField: "X-Amelia-Fixture") == "loopback", "request passed through Xray")
+        let (body, response) = try await AmeliaService.request(url, route: .proxy(proxy), timeout: 5)
+        expect(body == Data("fixture".utf8), "request passed through Xray (HTTP \(response.statusCode))")
         try stdin.fileHandleForWriting.close()
         for _ in 0..<40 {
             if !process.isRunning { break }
