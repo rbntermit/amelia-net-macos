@@ -93,12 +93,7 @@ struct MacChecks {
                 connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
             }
         }
-        listener.start(queue: queue)
-        for _ in 0..<40 {
-            if listener.port != nil { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        guard let origin = listener.port?.rawValue else { throw AmeliaError.request }
+        let origin = try await start(listener, queue: queue)
         let local = URL(string: "http://127.0.0.1:\(origin)/")!
         let (direct, directResponse) = try await AmeliaService.request(local, route: .direct, timeout: 5)
         expect(direct == Data("fixture".utf8), "loopback origin responded (HTTP \(directResponse.statusCode))")
@@ -146,12 +141,7 @@ struct MacChecks {
                 }
             }
         }
-        listener.start(queue: queue)
-        for _ in 0..<40 {
-            if listener.port != nil { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        guard let port = listener.port?.rawValue else { throw AmeliaError.request }
+        let port = try await start(listener, queue: queue)
         _ = try? await AmeliaService.request(URL(string: "https://fixture.example.invalid/")!,
                                              route: .proxy(Int(port)), timeout: 5)
         let didConnect = await captured.connect
@@ -162,5 +152,14 @@ struct MacChecks {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         return try NWListener(using: parameters)
+    }
+
+    static func start(_ listener: NWListener, queue: DispatchQueue) async throws -> UInt16 {
+        listener.start(queue: queue)
+        for _ in 0..<80 {
+            if let port = listener.port?.rawValue, port != 0 { return port }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw AmeliaError.request
     }
 }
