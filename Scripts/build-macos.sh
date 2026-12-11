@@ -18,6 +18,7 @@ if [[ "$(uname -s)" != Darwin ]]; then
     echo "Use a macOS host with Xcode command line tools." >&2
     exit 1
 fi
+sdk="$(xcrun --sdk macosx --show-sdk-path)"
 if [[ "$(go env GOVERSION)" != go1.27.4 ]]; then
     echo "Go 1.27.4 is required." >&2
     exit 1
@@ -80,8 +81,8 @@ for arch in arm64 x86_64; do
         (
             cd Core
             CC="$(xcrun --find clang)" CGO_ENABLED=1 GOOS=darwin GOARCH="$goarch" \
-                CGO_CFLAGS="-arch $arch -mmacosx-version-min=$deployment" \
-                CGO_LDFLAGS="-arch $arch -mmacosx-version-min=$deployment" \
+                CGO_CFLAGS="-arch $arch -isysroot '$sdk' -mmacosx-version-min=$deployment" \
+                CGO_LDFLAGS="-arch $arch -isysroot '$sdk' -mmacosx-version-min=$deployment" \
                 go build -mod=readonly -trimpath -tags amelia_network_extension -buildmode=c-archive \
                 -o "$slice/AmeliaCore.a" .
         )
