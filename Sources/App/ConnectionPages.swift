@@ -134,7 +134,7 @@ struct HomePage: View {
         } else {
             HStack(spacing: 10) {
                 Image(systemName: model.phase == .offline ? "wifi.slash" : "shield").foregroundStyle(Brand.sky)
-                SecondaryText(model.phase == .limited ? "Внешний выход не подтверждён" :
+                SecondaryText(model.phase.active ? "Внешний выход не подтверждён" :
                     model.phase.progressing ? "Ожидаем подтверждение выхода" : "Выход проверяется при подключении")
             }
             .modifier(GlassPanel(padding: 13, tone: Brand.glass.opacity(0.6)))

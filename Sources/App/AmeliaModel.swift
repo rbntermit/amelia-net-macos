@@ -91,6 +91,8 @@ final class AmeliaModel: ObservableObject {
     let vpn = VPNController()
     var core: CoreProcess?
     var lease: ProxyLease?
+    private var stoppedCore: CoreProcess?
+    private var proxyPermission = ProxyPermissionAttempt()
     var vpnProbe: Int?
     var probePort: Int? { core?.probePort ?? vpnProbe }
     var proxyActive: Bool { lease != nil && core?.running == true }
@@ -121,7 +123,8 @@ final class AmeliaModel: ObservableObject {
     init(preview: Bool = false) {
         defaults = preview ? nil : .standard
         if let defaults {
-            mode = defaults.string(forKey: "mode").flatMap(ConnectionMode.init(rawValue:)) ?? .proxy
+            let savedMode = defaults.string(forKey: "mode").flatMap(ConnectionMode.init(rawValue:))
+            mode = savedMode == .vpn && VPNController.included ? .vpn : .proxy
             switchMode = defaults.string(forKey: "switchMode").flatMap(SwitchMode.init(rawValue:)) ?? .always
             if let data = defaults.data(forKey: "routing"), let value = try? JSONDecoder().decode(RoutingSettings.self, from: data) {
                 routing = value
@@ -334,6 +337,10 @@ final class AmeliaModel: ObservableObject {
     }
 
     func changeMode(_ value: ConnectionMode) {
+        guard value != .vpn || VPNController.included else {
+            notice = AmeliaError.vpnUnavailable.localizedDescription
+            return
+        }
         guard mode != value else { return }
         disconnect()
         mode = value
@@ -363,13 +370,14 @@ final class AmeliaModel: ObservableObject {
 
     func toggle() {
         if requested { disconnect() }
-        else { connect() }
+        else { connect(userInitiated: true) }
     }
 
-    func connect(best: Bool = false, delay: Duration? = nil) {
+    func connect(best: Bool = false, delay: Duration? = nil, userInitiated: Bool = false) {
         guard ready, !locations.isEmpty, !recoveryNeeded else { return }
         let alreadyRequested = requested
         requested = true
+        if (userInitiated || best), mode == .proxy, lease == nil { proxyPermission.begin() }
         if best {
             manualLocation = nil
             stableManualUntil = nil
@@ -381,7 +389,7 @@ final class AmeliaModel: ObservableObject {
         old?.cancel()
         requestID = UUID()
         let id = requestID
-        stopTransport()
+        stopTransport(keepingProxy: alreadyRequested && mode == .proxy)
         guard !recoveryNeeded else { requested = false; phase = .permission; return }
         phase = .starting
         detail = nil
@@ -396,6 +404,7 @@ final class AmeliaModel: ObservableObject {
 
     func disconnect() {
         requested = false
+        proxyPermission.clear()
         requestID = UUID()
         connection?.cancel()
         stopTransport()
@@ -403,16 +412,20 @@ final class AmeliaModel: ObservableObject {
         detail = nil
     }
 
-    private func stopTransport() {
-        if let lease {
-            do { try lease.restore(); log("Исходные настройки системного прокси восстановлены") }
-            catch { notice = AmeliaError.proxyRecovery.localizedDescription }
+    private func stopTransport(keepingProxy: Bool = false) {
+        if !keepingProxy {
+            if let lease {
+                do { try lease.restore(); log("Исходные настройки системного прокси восстановлены") }
+                catch { notice = AmeliaError.proxyRecovery.localizedDescription }
+            }
+            lease = nil
         }
-        lease = nil
-        recoveryNeeded = instanceLock >= 0 && SystemProxy.needsRecovery
-        let runningCore = core
+        recoveryNeeded = lease == nil && instanceLock >= 0 && SystemProxy.needsRecovery
+        if let core {
+            core.stop()
+            stoppedCore = core
+        }
         core = nil
-        runningCore?.stop()
         vpnProbe = nil
         vpn.stop()
         exit = nil
@@ -424,7 +437,7 @@ final class AmeliaModel: ObservableObject {
         guard requested else { return }
         requestID = UUID()
         connection?.cancel()
-        stopTransport()
+        stopTransport(keepingProxy: mode == .proxy)
         phase = recoveryNeeded ? .permission : .paused
     }
 
@@ -557,18 +570,22 @@ final class AmeliaModel: ObservableObject {
                             defaults?.set(switches, forKey: "switches")
                         }
                         defaults?.set(location.id, forKey: "preferred-" + networkKey)
-                        phase = exit == nil ? .limited : .connected
+                        let limited = location.reserve && exit == nil
+                        phase = limited ? .limited : .connected
                         detail = nil
                         connectedAt = Date()
                         active = location
-                        log(exit == nil ? "Резервная локация ответила через Telegram" : "Соединение подтверждено")
+                        if limited { log("Резервная локация ответила через Telegram") }
+                        else if exit == nil { log("Трафик подтверждён. Сервис проверки внешнего адреса не ответил") }
+                        else { log("Соединение подтверждено") }
                         break
                     } catch is CancellationError { throw CancellationError() }
                     catch let error as AmeliaError where [.proxyPermission, .proxyRecovery, .proxyBusy, .missingCore,
-                                                          .vpnPermission, .vpnUnavailable].contains(error) { throw error }
+                                                          .proxyNotEffective, .proxyNeedsUser, .vpnPermission,
+                                                          .vpnUnavailable].contains(error) { throw error }
                     catch {
                         try valid(id)
-                        stopTransport()
+                        stopTransport(keepingProxy: mode == .proxy)
                         if recoveryNeeded { throw AmeliaError.proxyRecovery }
                         if !(await directInternet()) { macOffline = true; break }
                         record(location, time: nil)
@@ -585,7 +602,7 @@ final class AmeliaModel: ObservableObject {
                     offlineAfter = [30, 60, 120]
                     try await watch(active, id: id)
                     try valid(id)
-                    stopTransport()
+                    stopTransport(keepingProxy: mode == .proxy)
                     if recoveryNeeded { throw AmeliaError.proxyRecovery }
                     if macOffline { continue }
                     failed = active
@@ -608,6 +625,14 @@ final class AmeliaModel: ObservableObject {
                 selected = origin.flatMap { target in locations.first { $0.id == target.id || $0.name == target.name } }
                     ?? manualLocation ?? selected
                 phase = !maySwitch && manualLocation != nil ? .manualFailed : .failed
+                if lease != nil {
+                    stopTransport()
+                    if recoveryNeeded { throw AmeliaError.proxyRecovery }
+                    requested = false
+                    proxyPermission.clear()
+                    detail = "Исходные настройки прокси восстановлены. Выберите локацию и подключитесь снова."
+                    return
+                }
                 detail = "Можно выбрать другую локацию или дождаться повторной проверки"
                 let wait = atLimit ? 300 : reconnectAfter.isEmpty ? 900 : reconnectAfter.removeFirst()
                 try await Task.sleep(for: .seconds(wait))
@@ -619,8 +644,10 @@ final class AmeliaModel: ObservableObject {
             guard requestID == id, !Task.isCancelled else { return }
             stopTransport()
             requested = false
+            proxyPermission.clear()
             let failure = error as? AmeliaError ?? .core
-            phase = [.proxyPermission, .proxyRecovery, .proxyBusy, .vpnPermission, .vpnUnavailable].contains(failure)
+            phase = [.proxyPermission, .proxyRecovery, .proxyBusy, .proxyNeedsUser,
+                     .vpnPermission, .vpnUnavailable].contains(failure)
                 ? .permission : .failed
             detail = failure.localizedDescription
             log(failure.localizedDescription)
@@ -643,11 +670,16 @@ final class AmeliaModel: ObservableObject {
     }
 
     private func start(_ location: Location, id: UUID, retries: Int) async throws -> Int {
-        let probe = try unusedLoopbackPort()
+        if let stoppedCore {
+            try await stoppedCore.waitForExit()
+            try valid(id)
+            self.stoppedCore = nil
+        }
+        var probe = try unusedLoopbackPort()
         switch mode {
         case .proxy:
-            var port = try unusedLoopbackPort()
-            while port == probe { port = try unusedLoopbackPort() }
+            let port = try lease?.port ?? unusedLoopbackPort()
+            while probe == port { probe = try unusedLoopbackPort() }
             let process = CoreProcess(port: port, probe: probe)
             core = process
             let config = try CoreConfiguration.make(location: location, port: port, probe: probe,
@@ -673,30 +705,53 @@ final class AmeliaModel: ObservableObject {
         _ = await AmeliaService.reachable(Contract.health, route: .proxy(probe), timeout: 2, anyResponse: false)
         let time = try await confirmTraffic(probe: probe, retries: retries, id: id)
         guard let time else { throw AmeliaError.verification }
-        if mode == .proxy, let port = core?.port {
-            try valid(id)
-            lease = try ProxyLease(port: port)
-        }
-        let route: HTTPRoute = mode == .proxy ? .system : .direct
-        async let throughProfile = AmeliaService.exit(route: .proxy(probe))
-        async let throughSystem = AmeliaService.exit(route: route)
-        let answers = await (throughProfile, throughSystem)
-        let ameliaAccount = subscription?.key != nil
-        if let expected = answers.0, let verified = answers.1,
-           expected.matches(location, requireAmelia: ameliaAccount), verified.matches(location, requireAmelia: ameliaAccount),
-           verified.sameExit(as: expected) {
-            try valid(id)
-            exit = verified
+        let route: HTTPRoute
+        if mode == .proxy {
+            guard let port = core?.port else { throw AmeliaError.core }
+            if lease == nil {
+                try valid(id)
+                guard proxyPermission.consume() else { throw AmeliaError.proxyNeedsUser }
+                lease = try ProxyLease(port: port)
+            }
+            try await waitForPublishedProxy(port: port, id: id)
+            route = .proxy(port)
         } else {
-            try valid(id)
-            guard location.reserve,
-                  await AmeliaService.reachable([Contract.fallbackHealth], route: route, timeout: 6, anyResponse: true) != nil
+            route = .direct
+        }
+        let verified = await AmeliaService.exit(route: route)
+        try valid(id)
+        let ameliaAccount = subscription?.key != nil
+        let matchesProfile: Bool
+        if mode == .vpn, let verified {
+            let expected = await AmeliaService.exit(route: .proxy(probe))
+            matchesProfile = expected.map { verified.sameExit(as: $0) } ?? false
+        } else {
+            matchesProfile = true
+        }
+        try valid(id)
+        if let verified, matchesProfile, verified.matches(location, requireAmelia: ameliaAccount) {
+            exit = verified
+        } else if location.reserve {
+            guard await AmeliaService.reachable([Contract.fallbackHealth], route: route, timeout: 6, anyResponse: true) != nil
             else { throw AmeliaError.verification }
-            exit = nil
+        } else if verified == nil, mode == .proxy {
+            // The profile already passed a forced tunnel probe. Confirm the effective system ingress as well.
+            guard await AmeliaService.responseTime(route: route) != nil else { throw AmeliaError.verification }
+        } else {
+            throw AmeliaError.verification
         }
         try valid(id)
         macOffline = false
         return time
+    }
+
+    private func waitForPublishedProxy(port: Int, id: UUID) async throws {
+        for _ in 0..<20 {
+            try valid(id)
+            if SystemProxy.isPublished(port: port) { return }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw AmeliaError.proxyNotEffective
     }
 
     private func confirmTraffic(probe: Int, retries: Int, id: UUID) async throws -> Int? {
@@ -722,6 +777,7 @@ final class AmeliaModel: ObservableObject {
             try await Task.sleep(for: .seconds(30))
             try valid(id)
             guard let probe = probePort, mode == .vpn ? vpn.connected : proxyActive else { return }
+            if let lease, !SystemProxy.isPublished(port: lease.port) { throw AmeliaError.proxyNotEffective }
             let retries = manualLocation?.id == location.id ? 3 : 2
             let time = try await confirmTraffic(probe: probe, retries: retries, id: id)
             try valid(id)

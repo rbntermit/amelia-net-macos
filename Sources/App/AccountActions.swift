@@ -43,7 +43,18 @@ extension AmeliaModel {
 
     func recheckExit() async {
         let active = phase.active
-        let result = await AmeliaService.exit(route: mode == .proxy && active ? .system : .direct, direct: !active)
+        let route: HTTPRoute
+        if active, mode == .proxy {
+            guard let lease, SystemProxy.isPublished(port: lease.port) else {
+                disconnect()
+                notice = AmeliaError.proxyNotEffective.localizedDescription
+                return
+            }
+            route = .proxy(lease.port)
+        } else {
+            route = .direct
+        }
+        let result = await AmeliaService.exit(route: route, direct: !active)
         guard let result else { notice = "Проверка внешнего адреса не получила ответа."; return }
         if active, let selected, !result.matches(selected, requireAmelia: subscription?.key != nil) {
             exit = nil

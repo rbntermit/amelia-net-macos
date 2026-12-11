@@ -1,3 +1,4 @@
+import CFNetwork
 import Darwin
 import Foundation
 import Security
@@ -20,6 +21,21 @@ enum SystemProxy {
 
     private static let journal = LocalStorage.directory.appendingPathComponent("proxy-lease.plist")
     static var needsRecovery: Bool { FileManager.default.fileExists(atPath: journal.path) }
+
+    static func publishedPort(for url: URL, settings: CFDictionary?) -> Int? {
+        guard let settings,
+              let proxies = CFNetworkCopyProxiesForURL(url as CFURL, settings).takeRetainedValue() as? [[String: Any]],
+              let first = proxies.first,
+              let type = first[kCFProxyTypeKey as String] as? String,
+              [kCFProxyTypeHTTP as String, kCFProxyTypeHTTPS as String].contains(type),
+              first[kCFProxyHostNameKey as String] as? String == "127.0.0.1" else { return nil }
+        return first[kCFProxyPortNumberKey as String] as? Int
+    }
+
+    static func isPublished(port: Int) -> Bool {
+        let url = Contract.url(Contract.exitHosts[0], "/app/whoami")
+        return publishedPort(for: url, settings: SCDynamicStoreCopyProxies(nil)) == port
+    }
 
     static func authorization() throws -> AuthorizationRef {
         var reference: AuthorizationRef?
@@ -84,6 +100,7 @@ enum SystemProxy {
     }
 
     static func restore(id: UUID? = nil, auth: AuthorizationRef) throws {
+        guard needsRecovery else { return }
         try withPreferences(auth) { preferences in
             guard needsRecovery else { return }
             let lease = try PropertyListDecoder().decode(Lease.self, from: Data(contentsOf: journal))
@@ -117,6 +134,18 @@ enum SystemProxy {
     }
 }
 
+struct ProxyPermissionAttempt {
+    private var allowed = false
+
+    mutating func begin() { allowed = true }
+    mutating func clear() { allowed = false }
+
+    mutating func consume() -> Bool {
+        defer { allowed = false }
+        return allowed
+    }
+}
+
 final class ProxyLease {
     private final class Authorization {
         let value: AuthorizationRef
@@ -128,11 +157,13 @@ final class ProxyLease {
     private let authorization: Authorization
     private let watcher = Process()
     private let lifetime = Pipe()
+    let port: Int
 
     init(port: Int) throws {
         guard let helper = Bundle.main.url(forAuxiliaryExecutable: "amelia-proxy-watchdog") else {
             throw AmeliaError.missingCore
         }
+        self.port = port
         authorization = try Authorization()
         let auth = authorization.value
         do {

@@ -53,6 +53,19 @@ struct MacChecks {
         let wrongExit = ExitAnswer(ok: true, ours: true, via: "nl1", cc: "NL", ip: "192.0.2.1")
         expect(!wrongExit.matches(second), "different exit country rejected")
         expect(!ExitAnswer(ok: true, ours: false, via: nil, cc: "KZ", ip: "192.0.2.1").matches(second), "direct exit rejected")
+        var permission = ProxyPermissionAttempt()
+        expect(!permission.consume(), "automatic start cannot request system permission")
+        permission.begin()
+        expect(permission.consume(), "user start can request system permission")
+        expect(!permission.consume(), "failover cannot repeat the permission request")
+        permission.begin()
+        permission.clear()
+        expect(!permission.consume(), "disconnect cancels unused permission")
+        let target = URL(string: "https://fixture.example.invalid/")!
+        let installed: [String: Any] = ["HTTPSEnable": 1, "HTTPSProxy": "127.0.0.1", "HTTPSPort": 42137]
+        expect(SystemProxy.publishedPort(for: target, settings: installed as CFDictionary) == 42137, "effective HTTPS setting selected")
+        let bypass = installed.merging(["ExceptionsList": ["fixture.example.invalid"]]) { _, new in new }
+        expect(SystemProxy.publishedPort(for: target, settings: bypass as CFDictionary) == nil, "proxy exceptions are honored")
         for location in subscription.locations {
             let probe = try unusedLoopbackPort()
             let config = try CoreConfiguration.make(location: location, port: nil, probe: probe, profile: subscription.routes,

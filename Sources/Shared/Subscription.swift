@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 enum Contract {
-    static let version = "0.1.0"
+    static let version = "0.1.1"
     static let xray = "26.11.9"
     static let mirrors = [
         "msk1.ameliajustamelia.com", "msk2.ameliajustamelia.com", "spb1.ameliajustamelia.com",
@@ -26,7 +26,7 @@ enum Contract {
 
 enum AmeliaError: Error, LocalizedError, Equatable {
     case invalidKey, unknownKey, invalidProfiles, subscription, keychain, missingCore, core, proxyPermission
-    case proxyRecovery, proxyBusy, vpnUnavailable, vpnPermission, verification, request
+    case proxyRecovery, proxyBusy, proxyNotEffective, proxyNeedsUser, vpnUnavailable, vpnPermission, verification, request
 
     var errorDescription: String? {
         switch self {
@@ -40,6 +40,8 @@ enum AmeliaError: Error, LocalizedError, Equatable {
         case .proxyPermission: "macOS не разрешила изменить системный прокси."
         case .proxyRecovery: "Не удалось восстановить системный прокси. Повторите восстановление в настройках."
         case .proxyBusy: "Другое окно Amelia уже управляет системным прокси."
+        case .proxyNotEffective: "macOS не применила прокси Amelia к текущей сети. Исходные настройки восстанавливаются."
+        case .proxyNeedsUser: "Нажмите «Подключить», чтобы снова разрешить изменение системного прокси."
         case .vpnUnavailable: "В эту сборку не включено подписанное расширение VPN."
         case .vpnPermission: "Разрешите системное расширение и конфигурацию VPN в настройках macOS."
         case .verification: "Amelia не смогла подтвердить выход через выбранную локацию."

@@ -86,4 +86,12 @@ final class CoreProcess {
         try? input.fileHandleForWriting.close()
         if process.isRunning { process.terminate() }
     }
+
+    func waitForExit() async throws {
+        for _ in 0..<40 {
+            if !process.isRunning { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        if process.isRunning { throw AmeliaError.core }
+    }
 }

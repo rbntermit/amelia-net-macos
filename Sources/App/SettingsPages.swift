@@ -22,7 +22,9 @@ struct SettingsPage: View {
         VStack(alignment: .leading, spacing: 13) {
             SectionName("Режим соединения")
             Picker("Режим соединения", selection: Binding(get: { model.mode }, set: model.changeMode)) {
-                ForEach(ConnectionMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                ForEach(ConnectionMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode).disabled(mode == .vpn && !VPNController.included)
+                }
             }
             .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 430)
             if model.mode == .proxy {
@@ -31,6 +33,9 @@ struct SettingsPage: View {
                 SecondaryText(VPNController.included
                               ? "Разрешите системное расширение Amelia.Net и создание конфигурации VPN."
                               : "Для VPN нужна сборка с подписанным расширением Network Extension. Эта сборка поддерживает системный прокси.")
+            }
+            if !VPNController.included {
+                SecondaryText("Системный VPN доступен в отдельной сборке с подписанным расширением.")
             }
             if model.recoveryNeeded {
                 Button("Восстановить системный прокси", action: model.restoreProxy)
