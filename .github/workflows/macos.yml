@@ -1,0 +1,55 @@
+name: Amelia.Net macOS
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: Core/go.sum
+      - name: Build universal app and compile the VPN provider
+        run: AMELIA_CHECK_VPN=1 bash Scripts/build-macos.sh
+      - name: Check profiles, routing and native loopback session
+        run: bash Scripts/test-macos.sh
+      - name: Package DMG
+        run: bash Scripts/package-dmg.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: AmeliaNet-macOS-universal
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
+          if-no-files-found: error
+
+  intel:
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: AmeliaNet-macOS-universal
+          path: dist
+      - name: Mount DMG and test the Intel executable
+        run: |
+          set -euo pipefail
+          cd dist
+          shasum -a 256 -c ./*.dmg.sha256
+          mountpoint="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mountpoint" ./*.dmg
+          trap 'hdiutil detach "$mountpoint"; rmdir "$mountpoint"' EXIT
+          cd ..
+          AMELIA_APP="$mountpoint/Amelia.Net.app" bash Scripts/test-macos.sh

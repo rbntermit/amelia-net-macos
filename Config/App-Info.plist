@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>ru</string>
+    <key>CFBundleDisplayName</key><string>Amelia.Net</string>
+    <key>CFBundleExecutable</key><string>AmeliaNet</string>
+    <key>CFBundleIconFile</key><string>AmeliaNet.icns</string>
+    <key>CFBundleIdentifier</key><string>com.ameliajustamelia.macos</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>Amelia.Net</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSSystemExtensionUsageDescription</key>
+    <string>Amelia.Net использует системное расширение для передачи трафика через выбранную локацию.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>CFBundleURLName</key><string>com.ameliajustamelia.macos.subscription-link</string>
+            <key>CFBundleURLSchemes</key><array><string>amelia</string></array>
+        </dict>
+    </array>
+</dict>
+</plist>

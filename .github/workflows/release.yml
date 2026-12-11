@@ -1,0 +1,109 @@
+name: Amelia.Net macOS release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag, e.g. v0.1.0
+        type: string
+        required: true
+      accepted:
+        description: Amelia owner has accepted this version on a physical Mac
+        type: boolean
+        required: true
+        default: false
+      vpn:
+        description: Include the signed Network Extension
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    if: inputs.accepted && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: macos-release
+    permissions:
+      contents: write
+    steps:
+      - name: Validate release input
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: Core/go.sum
+      - name: Set up Developer ID and Apple notarization
+        env:
+          SIGN_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
+          SIGN_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_NOTARY_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+          TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          SIGN_IDENTITY: ${{ vars.APPLE_SIGN_IDENTITY }}
+          APP_PROFILE: ${{ secrets.AMELIA_APP_PROFILE }}
+          TUNNEL_PROFILE: ${{ secrets.AMELIA_TUNNEL_PROFILE }}
+          RELEASE_VPN: ${{ inputs.vpn }}
+        run: |
+          set -euo pipefail
+          umask 077
+          temp="$RUNNER_TEMP/amelia-signing"
+          mkdir -p "$temp"
+          password="$(openssl rand -hex 32)"
+          echo "::add-mask::$password"
+          security create-keychain -p "$password" "$temp/signing.keychain-db"
+          security set-keychain-settings -lut 7200 "$temp/signing.keychain-db"
+          security unlock-keychain -p "$password" "$temp/signing.keychain-db"
+          security list-keychains -d user -s "$temp/signing.keychain-db"
+          printf '%s' "$SIGN_P12" | base64 -D > "$temp/developer.p12"
+          security import "$temp/developer.p12" -P "$SIGN_PASSWORD" -A -k "$temp/signing.keychain-db"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$temp/signing.keychain-db" >/dev/null
+          xcrun notarytool store-credentials amelia-notary --keychain "$temp/signing.keychain-db" \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID"
+          {
+            printf 'AMELIA_SIGN_IDENTITY=%s\n' "$SIGN_IDENTITY"
+            printf 'AMELIA_TEAM_ID=%s\n' "$TEAM_ID"
+            printf 'AMELIA_NOTARY_PROFILE=amelia-notary\n'
+            printf 'AMELIA_NOTARY_KEYCHAIN=%s\n' "$temp/signing.keychain-db"
+          } >> "$GITHUB_ENV"
+          if [[ "$RELEASE_VPN" == true ]]; then
+            printf '%s' "$APP_PROFILE" | base64 -D > "$temp/App.provisionprofile"
+            printf '%s' "$TUNNEL_PROFILE" | base64 -D > "$temp/Tunnel.provisionprofile"
+            {
+              printf 'AMELIA_ENABLE_VPN=1\n'
+              printf 'AMELIA_APP_PROFILE=%s\n' "$temp/App.provisionprofile"
+              printf 'AMELIA_TUNNEL_PROFILE=%s\n' "$temp/Tunnel.provisionprofile"
+            } >> "$GITHUB_ENV"
+          fi
+      - name: Build, test and notarize
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Config/App-Info.plist)"
+          [[ "$RELEASE_TAG" == "v$version" ]]
+          bash Scripts/build-macos.sh
+          bash Scripts/test-macos.sh
+          bash Scripts/package-dmg.sh
+      - name: Stage assets in an unpublished GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          gh release create --verify-tag --draft --title "Amelia.Net for macOS $RELEASE_TAG" \
+            --generate-notes "$RELEASE_TAG" dist/*.dmg dist/*.dmg.sha256
+      - name: Delete signing keychain
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/amelia-signing/signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/amelia-signing/signing.keychain-db"
+          fi

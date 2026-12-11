@@ -1,0 +1,6 @@
+.build/
+dist/
+*.mobileprovision
+*.provisionprofile
+*.p12
+.DS_Store
