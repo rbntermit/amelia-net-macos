@@ -5,13 +5,23 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      apple_silicon_runner:
+        description: Apple Silicon runner
+        type: choice
+        options: [macos-26, macos-15]
+        default: macos-26
+      publish_preview:
+        description: Publish a verified preview
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: ${{ inputs.apple_silicon_runner || 'macos-15' }}
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v6
@@ -53,3 +63,27 @@ jobs:
           trap 'hdiutil detach "$mountpoint"; rmdir "$mountpoint"' EXIT
           cd ..
           AMELIA_APP="$mountpoint/Amelia.Net.app" bash Scripts/test-macos.sh
+
+  preview:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_preview && github.ref == 'refs/heads/main'
+    needs: intel
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          name: AmeliaNet-macOS-universal
+          path: dist
+      - name: Publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(python3 -c 'import plistlib; print(plistlib.load(open("Config/App-Info.plist", "rb"))["CFBundleShortVersionString"])')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          file="Amelia.Net-${version}-macOS-universal.dmg"
+          (cd dist && sha256sum --check "$file.sha256")
+          gh release create "v$version" --target "$GITHUB_SHA" --prerelease --title "Amelia.Net $version для macOS" \
+            --notes "macOS 13+. Apple Silicon и Intel. Тестовая сборка системного прокси. Подпись ad hoc." \
+            "dist/$file" "dist/$file.sha256"
