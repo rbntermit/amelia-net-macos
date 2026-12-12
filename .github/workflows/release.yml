@@ -87,20 +87,41 @@ jobs:
       - name: Build, test and notarize
         env:
           RELEASE_TAG: ${{ inputs.tag }}
+          AMELIA_SPARKLE_PUBLIC_KEY: ${{ vars.AMELIA_SPARKLE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
           version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Config/App-Info.plist)"
           [[ "$RELEASE_TAG" == "v$version" ]]
-          bash Scripts/build-macos.sh
-          bash Scripts/test-macos.sh
-          bash Scripts/package-dmg.sh
+          for vpn in 0 1; do
+            if [[ "$vpn" == 1 && "${AMELIA_ENABLE_VPN:-0}" != 1 ]]; then break; fi
+            AMELIA_ENABLE_VPN="$vpn" bash Scripts/build-macos.sh
+            bash Scripts/test-macos.sh
+            bash Scripts/package-dmg.sh
+          done
+      - name: Sign update feeds
+        if: vars.AMELIA_SPARKLE_PUBLIC_KEY != ''
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          AMELIA_SPARKLE_PRIVATE_KEY: ${{ secrets.AMELIA_SPARKLE_PRIVATE_KEY }}
+        run: bash Scripts/generate-appcast.sh "$RELEASE_TAG"
       - name: Stage assets in an unpublished GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
+          previous="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.assets[].name' 2>/dev/null || true)"
+          for feed in appcast.xml appcast-vpn.xml; do
+            if grep -Fxq "$feed" <<< "$previous" && [[ ! -f "dist/$feed" ]]; then
+              echo "The latest stable release already provides $feed. Include it in this release too." >&2
+              exit 1
+            fi
+          done
+          assets=(dist/*.dmg dist/*.dmg.sha256)
+          for feed in dist/appcast*.xml; do
+            if [[ -f "$feed" ]]; then assets+=("$feed"); fi
+          done
           gh release create --verify-tag --draft --title "Amelia.Net for macOS $RELEASE_TAG" \
-            --generate-notes "$RELEASE_TAG" dist/*.dmg dist/*.dmg.sha256
+            --generate-notes "$RELEASE_TAG" "${assets[@]}"
       - name: Delete signing keychain
         if: always()
         run: |

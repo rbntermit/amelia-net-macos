@@ -17,7 +17,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 MainActor.assumeIsolated { self?.model.didWake() }
             }
         ]
-        Task { await model.boot() }
+        Task {
+            await model.boot()
+            if model.ready { model.updater.start() }
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -65,6 +68,9 @@ private struct AmeliaCommands: Commands {
         CommandGroup(replacing: .appSettings) {
             Button("Настройки…") { show(.settings) }.keyboardShortcut(",")
         }
+        CommandGroup(after: .appInfo) {
+            CheckAppUpdatesCommand(updater: model.updater) { show(.settings) }
+        }
         CommandMenu("Amelia.Net") {
             Button(model.requested ? "Отключить" : "Подключить", action: model.toggle)
                 .keyboardShortcut(.return, modifiers: .command)
@@ -85,6 +91,19 @@ private struct AmeliaCommands: Commands {
         model.screen = screen
         openWindow(id: "home")
         NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+}
+
+private struct CheckAppUpdatesCommand: View {
+    @ObservedObject var updater: AppUpdater
+    let showSettings: () -> Void
+
+    var body: some View {
+        Button("Проверить обновления…") {
+            if !updater.installsUpdates { showSettings() }
+            updater.check()
+        }
+        .disabled(!updater.canCheck)
     }
 }
 

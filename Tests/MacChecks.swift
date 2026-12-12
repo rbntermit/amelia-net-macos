@@ -66,6 +66,7 @@ struct MacChecks {
         expect(SystemProxy.publishedPort(for: target, settings: installed as CFDictionary) == 42137, "effective HTTPS setting selected")
         let bypass = installed.merging(["ExceptionsList": ["fixture.example.invalid"]]) { _, new in new }
         expect(SystemProxy.publishedPort(for: target, settings: bypass as CFDictionary) == nil, "proxy exceptions are honored")
+        try appReleases()
         for location in subscription.locations {
             let probe = try unusedLoopbackPort()
             let config = try CoreConfiguration.make(location: location, port: nil, probe: probe, profile: subscription.routes,
@@ -77,6 +78,27 @@ struct MacChecks {
         try await loopback(engine, bundle: bundle)
         try await checkHTTPSProxy()
         print("PASS subscription, routing, redaction, REALITY/XHTTP, Hysteria2, HTTP proxy, HTTPS CONNECT and EOF")
+    }
+
+    static func appReleases() throws {
+        func row(_ tag: String, draft: Bool = false, vpn: Bool = false, state: String = "uploaded") -> [String: Any] {
+            let version = tag.dropFirst()
+            let suffix = vpn ? "-vpn" : ""
+            return ["tag_name": tag, "draft": draft, "assets": [
+                ["name": "Amelia.Net-\(version)-macOS-universal\(suffix).dmg", "state": state]
+            ]]
+        }
+        let data = try JSONSerialization.data(withJSONObject: [
+            row("v1.9.9"), row("v1.10.0"), row("v2.0.0", draft: true),
+            row("v3.0.0", vpn: true), row("v4.0.0", state: "open"), row("v7.0.0/delete")
+        ])
+        let proxy = try AppRelease.latest(in: data, current: "1.9.0", vpn: false)
+        expect(proxy?.version == "1.10.0", "preview checks ignore drafts and unfinished assets and compare numeric versions")
+        expect(proxy?.page.path.hasSuffix("/v1.10.0") == true, "preview opens the known official release")
+        let vpn = try AppRelease.latest(in: data, current: "1.9.0", vpn: true)
+        expect(vpn?.version == "3.0.0", "VPN updates stay on the matching distribution")
+        let current = try AppRelease.latest(in: data, current: "1.10.0", vpn: false)
+        expect(current == nil, "the release checker does not offer a downgrade or reinstall")
     }
 
     static func launch(_ engine: URL, bundle: URL, command: String, config: Data) throws -> (Process, Pipe, Pipe) {

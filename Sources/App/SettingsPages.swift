@@ -14,6 +14,7 @@ struct SettingsPage: View {
             connection
             routing
             account
+            AppUpdateSettings(updater: model.updater)
             capabilities
         }
     }
@@ -129,7 +130,6 @@ struct SettingsPage: View {
             capability("Исключения по приложениям", "На личном Mac недоступны. Per-app VPN использует приложения, управляемые MDM.")
             capability("Российские приложения", "Список Android-пакетов не применяется на macOS. Можно настроить правила сайтов.")
             capability("Работа при закрытом окне", "Подключение остаётся активным. Управление доступно в строке меню.")
-            capability("Обновление приложения", "Сборки macOS устанавливаются из DMG. Автообновление приложения не подключено.")
             capability("Amelia.Net \(Contract.version)", "Xray-core \(Contract.xray) · на основе Amelia.Net для Android и Windows")
         }.modifier(GlassPanel())
     }
@@ -139,6 +139,28 @@ struct SettingsPage: View {
             Text(title).font(.system(size: 13, weight: .medium))
             SecondaryText(description)
         }
+    }
+}
+
+private struct AppUpdateSettings: View {
+    @ObservedObject var updater: AppUpdater
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionName("Обновление приложения")
+            if updater.installsUpdates {
+                Toggle("Проверять обновления автоматически",
+                       isOn: Binding(get: { updater.automaticChecks }, set: updater.setAutomaticChecks))
+                Toggle("Устанавливать обновления автоматически",
+                       isOn: Binding(get: { updater.automaticInstalls }, set: updater.setAutomaticInstalls))
+                    .disabled(!updater.automaticChecks)
+            } else {
+                SecondaryText("В этой сборке новые версии можно скачать с GitHub.")
+                if let result = updater.result { SecondaryText(result) }
+                if let release = updater.release { Link("Открыть выпуск \(release.version)", destination: release.page) }
+            }
+            Button("Проверить обновления…", action: updater.check).disabled(!updater.canCheck)
+        }.modifier(GlassPanel())
     }
 }
 

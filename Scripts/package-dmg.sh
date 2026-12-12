@@ -4,7 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 app="$PWD/dist/Amelia.Net.app"
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")"
-dmg="$PWD/dist/Amelia.Net-${version}-macOS-universal.dmg"
+suffix=
+if [[ -d "$app/Contents/Library/SystemExtensions/com.ameliajustamelia.macos.tunnel.systemextension" ]]; then suffix=-vpn; fi
+dmg="$PWD/dist/Amelia.Net-${version}-macOS-universal${suffix}.dmg"
 temp="$(mktemp -d)"
 trap 'rm -rf -- "$temp"' EXIT
 

@@ -89,6 +89,7 @@ final class AmeliaModel: ObservableObject {
     @Published var macOffline = false
 
     let vpn = VPNController()
+    let updater = AppUpdater()
     var core: CoreProcess?
     var lease: ProxyLease?
     private var stoppedCore: CoreProcess?
