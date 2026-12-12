@@ -30,7 +30,9 @@ jobs:
           go-version: '1.27.4'
           cache-dependency-path: Core/go.sum
       - name: Build universal app and compile the VPN provider
-        run: AMELIA_CHECK_VPN=1 AMELIA_CHECK_UPDATER=1 bash Scripts/build-macos.sh
+        env:
+          AMELIA_CHECK_UPDATER: ${{ inputs.publish_preview && '0' || '1' }}
+        run: AMELIA_CHECK_VPN=1 bash Scripts/build-macos.sh
       - name: Check profiles, routing and native loopback session
         run: bash Scripts/test-macos.sh
       - name: Package DMG

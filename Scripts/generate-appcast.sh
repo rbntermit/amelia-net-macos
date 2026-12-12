@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 tag="${1:?Release tag required}"
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 version="${tag#v}"
-: "${AMELIA_SPARKLE_PRIVATE_KEY:?Sparkle signing key required}"
+private_key="${AMELIA_SPARKLE_PRIVATE_KEY:?Sparkle signing key required}"
+unset AMELIA_SPARKLE_PRIVATE_KEY
 
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
@@ -23,13 +24,13 @@ for suffix in "" "-vpn"; do
     cp "dist/$name" "$input/$name"
 
     # Keep the exported signing key out of command arguments and tool output.
-    if ! printf '%s\n' "$AMELIA_SPARKLE_PRIVATE_KEY" |
+    if ! printf '%s\n' "$private_key" |
         "$generate" --ed-key-file - --maximum-deltas 0 --download-url-prefix "$prefix" "$input" \
             >"$work/generate.log" 2>&1; then
         echo "Sparkle could not generate the signed $feed." >&2
         exit 1
     fi
-    if ! printf '%s\n' "$AMELIA_SPARKLE_PRIVATE_KEY" |
+    if ! printf '%s\n' "$private_key" |
         "$sign" --ed-key-file - --verify "$input/$feed" >"$work/verify.log" 2>&1; then
         echo "The $feed signature could not be verified." >&2
         exit 1
