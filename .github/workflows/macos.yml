@@ -87,5 +87,5 @@ jobs:
           file="Amelia.Net-${version}-macOS-universal.dmg"
           (cd dist && sha256sum --check "$file.sha256")
           gh release create "v$version" --target "$GITHUB_SHA" --prerelease --title "Amelia.Net $version для macOS" \
-            --notes "macOS 13+. Apple Silicon и Intel. Тестовая сборка системного прокси. Подпись ad hoc." \
+            --notes "macOS 13+. Apple Silicon и Intel. Тестовая сборка системного прокси. Проверка обновлений в приложении, установка из DMG. Подпись ad hoc." \
             "dist/$file" "dist/$file.sha256"

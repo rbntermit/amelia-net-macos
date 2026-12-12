@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 enum Contract {
-    static let version = "0.1.1"
+    static let version = "0.1.2"
     static let xray = "26.11.9"
     static let mirrors = [
         "msk1.ameliajustamelia.com", "msk2.ameliajustamelia.com", "spb1.ameliajustamelia.com",
