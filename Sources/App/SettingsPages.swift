@@ -29,14 +29,12 @@ struct SettingsPage: View {
             }
             .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 430)
             if model.mode == .proxy {
-                SecondaryText("macOS может запросить пароль администратора для изменения сетевых настроек. Системный прокси используют приложения, которые его поддерживают.")
+                SecondaryText("Прокси настраивается для текущего подключения в «Системные настройки → Сеть → Wi‑Fi или Ethernet → Подробнее → Прокси». macOS может запросить пароль администратора.")
             } else {
-                SecondaryText(VPNController.included
-                              ? "Разрешите системное расширение Amelia.Net и создание конфигурации VPN."
-                              : "Для VPN нужна сборка с подписанным расширением Network Extension. Эта сборка поддерживает системный прокси.")
+                SecondaryText("При первом подключении разрешите расширение Amelia.Net и добавление конфигурации в раздел «VPN» macOS.")
             }
             if !VPNController.included {
-                SecondaryText("Системный VPN доступен в отдельной сборке с подписанным расширением.")
+                SecondaryText("Запись Amelia.Net в разделе «VPN» macOS создаёт режим «Системный VPN». Для него нужна сборка с подписанным расширением.")
             }
             if model.recoveryNeeded {
                 Button("Восстановить системный прокси", action: model.restoreProxy)

@@ -41,6 +41,10 @@ struct HomePage: View {
             .foregroundStyle(Brand.color(model.phase))
             if let detail = model.detail {
                 Text(detail).font(.callout).foregroundStyle(Brand.muted).multilineTextAlignment(.center)
+                if model.phase == .proxyNotEffective {
+                    SecondaryText("Если включён другой VPN, временно отключите его и повторите подключение.")
+                        .multilineTextAlignment(.center)
+                }
             } else if model.phase == .connected, let time = model.connectedAt {
                 HStack(spacing: 4) {
                     Text("В сети")
@@ -48,7 +52,7 @@ struct HomePage: View {
                 }
                 .font(.system(size: 12)).foregroundStyle(Brand.muted)
             } else {
-                SecondaryText(model.mode == .proxy ? "Подключаются приложения с системным прокси" : "Трафик через Network Extension")
+                SecondaryText(model.mode == .proxy ? "Прокси для приложений, которые используют настройки сети macOS" : "Трафик через Network Extension")
                     .multilineTextAlignment(.center)
             }
         }

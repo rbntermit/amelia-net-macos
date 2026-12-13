@@ -47,7 +47,7 @@ extension AmeliaModel {
         if active, mode == .proxy {
             guard let lease, SystemProxy.isPublished(port: lease.port) else {
                 disconnect()
-                notice = AmeliaError.proxyNotEffective.localizedDescription
+                reportConnectionFailure(.proxyNotEffective)
                 return
             }
             route = .proxy(lease.port)

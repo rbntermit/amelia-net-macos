@@ -40,7 +40,7 @@ enum AmeliaError: Error, LocalizedError, Equatable {
         case .proxyPermission: "macOS не разрешила изменить системный прокси."
         case .proxyRecovery: "Не удалось восстановить системный прокси. Повторите восстановление в настройках."
         case .proxyBusy: "Другое окно Amelia уже управляет системным прокси."
-        case .proxyNotEffective: "macOS не применила прокси Amelia к текущей сети. Исходные настройки восстанавливаются."
+        case .proxyNotEffective: "macOS не применила прокси Amelia к текущей сети."
         case .proxyNeedsUser: "Нажмите «Подключить», чтобы снова разрешить изменение системного прокси."
         case .vpnUnavailable: "В эту сборку не включено подписанное расширение VPN."
         case .vpnPermission: "Разрешите системное расширение и конфигурацию VPN в настройках macOS."

@@ -6,7 +6,8 @@ import Security
 import SwiftUI
 
 enum Phase: Equatable {
-    case off, starting, checking, switching, connected, limited, offline, paused, manualFailed, failed, permission
+    case off, starting, checking, switching, connected, limited, offline, paused, manualFailed, failed
+    case proxyNotEffective, permission
 
     var title: String {
         switch self {
@@ -20,6 +21,7 @@ enum Phase: Equatable {
         case .paused: "Ожидаем пробуждения Mac"
         case .manualFailed: "Выбранная локация не отвечает"
         case .failed: "Локации не ответили"
+        case .proxyNotEffective: "Системный прокси не применён"
         case .permission: "Требуется разрешение macOS"
         }
     }
@@ -413,6 +415,20 @@ final class AmeliaModel: ObservableObject {
         detail = nil
     }
 
+    func reportConnectionFailure(_ failure: AmeliaError) {
+        let visibleFailure = recoveryNeeded ? .proxyRecovery : failure
+        switch visibleFailure {
+        case .proxyNotEffective:
+            phase = .proxyNotEffective
+        case .proxyPermission, .proxyRecovery, .proxyBusy, .proxyNeedsUser, .vpnPermission, .vpnUnavailable:
+            phase = .permission
+        default:
+            phase = .failed
+        }
+        detail = visibleFailure.localizedDescription
+        log(failure.localizedDescription)
+    }
+
     private func stopTransport(keepingProxy: Bool = false) {
         if !keepingProxy {
             if let lease {
@@ -646,12 +662,7 @@ final class AmeliaModel: ObservableObject {
             stopTransport()
             requested = false
             proxyPermission.clear()
-            let failure = error as? AmeliaError ?? .core
-            phase = [.proxyPermission, .proxyRecovery, .proxyBusy, .proxyNeedsUser,
-                     .vpnPermission, .vpnUnavailable].contains(failure)
-                ? .permission : .failed
-            detail = failure.localizedDescription
-            log(failure.localizedDescription)
+            reportConnectionFailure(error as? AmeliaError ?? .core)
         }
     }
 
