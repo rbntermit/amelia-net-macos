@@ -4,14 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag, e.g. v0.1.0
+        description: New version tag for this release draft
         type: string
         required: true
-      accepted:
-        description: Amelia owner has accepted this version on a physical Mac
-        type: boolean
-        required: true
-        default: false
       vpn:
         description: Include the signed Network Extension
         type: boolean
@@ -23,21 +18,31 @@ permissions:
 
 jobs:
   draft:
-    if: inputs.accepted && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 90
     environment: macos-release
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Validate release input
         env:
           RELEASE_TAG: ${{ inputs.tag }}
-        run: '[[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
-      - uses: actions/checkout@v6
-        with:
-          ref: refs/tags/${{ inputs.tag }}
-          persist-credentials: false
+        run: |
+          set -euo pipefail
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Config/App-Info.plist)"
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$RELEASE_TAG" != "v$version" ]]; then
+            echo "The new release tag must match CFBundleShortVersionString." >&2
+            exit 1
+          fi
+          existing="$(git ls-remote --refs --tags origin "refs/tags/$RELEASE_TAG")"
+          if [[ -n "$existing" ]]; then
+            echo "That tag already exists. Use a new version for the signed draft." >&2
+            exit 1
+          fi
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.4'
@@ -48,13 +53,23 @@ jobs:
           SIGN_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_NOTARY_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
-          TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-          SIGN_IDENTITY: ${{ vars.APPLE_SIGN_IDENTITY }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
           APP_PROFILE: ${{ secrets.AMELIA_APP_PROFILE }}
           TUNNEL_PROFILE: ${{ secrets.AMELIA_TUNNEL_PROFILE }}
           RELEASE_VPN: ${{ inputs.vpn }}
         run: |
           set -euo pipefail
+          : "${SIGN_P12:?Set APPLE_DEVELOPER_ID_P12 in macos-release}"
+          : "${SIGN_PASSWORD:?Set APPLE_DEVELOPER_ID_PASSWORD in macos-release}"
+          : "${APPLE_ID:?Set APPLE_NOTARY_ID in macos-release}"
+          : "${APPLE_PASSWORD:?Set APPLE_NOTARY_PASSWORD in macos-release}"
+          : "${TEAM_ID:?Set APPLE_TEAM_ID in macos-release}"
+          : "${SIGN_IDENTITY:?Set APPLE_SIGN_IDENTITY in macos-release}"
+          if [[ "$RELEASE_VPN" == true ]]; then
+            : "${APP_PROFILE:?Set AMELIA_APP_PROFILE in macos-release}"
+            : "${TUNNEL_PROFILE:?Set AMELIA_TUNNEL_PROFILE in macos-release}"
+          fi
           umask 077
           temp="$RUNNER_TEMP/amelia-signing"
           mkdir -p "$temp"
@@ -86,12 +101,9 @@ jobs:
           fi
       - name: Build, test and notarize
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
           AMELIA_SPARKLE_PUBLIC_KEY: ${{ vars.AMELIA_SPARKLE_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Config/App-Info.plist)"
-          [[ "$RELEASE_TAG" == "v$version" ]]
           for vpn in 0 1; do
             if [[ "$vpn" == 1 && "${AMELIA_ENABLE_VPN:-0}" != 1 ]]; then break; fi
             AMELIA_ENABLE_VPN="$vpn" bash Scripts/build-macos.sh
@@ -120,8 +132,8 @@ jobs:
           for feed in dist/appcast*.xml; do
             if [[ -f "$feed" ]]; then assets+=("$feed"); fi
           done
-          gh release create --verify-tag --draft --title "Amelia.Net for macOS $RELEASE_TAG" \
-            --generate-notes "$RELEASE_TAG" "${assets[@]}"
+          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --draft \
+            --title "Amelia.Net for macOS $RELEASE_TAG" --notes "Подписанная сборка для macOS." "${assets[@]}"
       - name: Delete signing keychain
         if: always()
         run: |
