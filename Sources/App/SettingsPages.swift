@@ -30,6 +30,8 @@ struct SettingsPage: View {
             .labelsHidden().pickerStyle(.segmented).frame(maxWidth: 430)
             if model.mode == .proxy {
                 SecondaryText("Прокси настраивается для текущего подключения в «Системные настройки → Сеть → Wi‑Fi или Ethernet → Подробнее → Прокси». macOS может запросить пароль администратора.")
+                Toggle("Отключать INCY при подключении",
+                       isOn: Binding(get: { model.disconnectINCYOnConnect }, set: model.setDisconnectINCYOnConnect))
             } else {
                 SecondaryText("При первом подключении разрешите расширение Amelia.Net и добавление конфигурации в раздел «VPN» macOS.")
             }

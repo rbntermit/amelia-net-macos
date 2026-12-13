@@ -78,6 +78,7 @@ final class AmeliaModel: ObservableObject {
     @Published var pendingKey: String?
     @Published var recoveryNeeded = false
     @Published var mode: ConnectionMode = .proxy
+    @Published private(set) var disconnectINCYOnConnect = false
     @Published var switchMode: SwitchMode = .always
     @Published var routing = RoutingSettings()
     @Published var journal = [JournalEntry]()
@@ -128,6 +129,7 @@ final class AmeliaModel: ObservableObject {
         if let defaults {
             let savedMode = defaults.string(forKey: "mode").flatMap(ConnectionMode.init(rawValue:))
             mode = savedMode == .vpn && VPNController.included ? .vpn : .proxy
+            disconnectINCYOnConnect = defaults.bool(forKey: "disconnectINCYOnConnect")
             switchMode = defaults.string(forKey: "switchMode").flatMap(SwitchMode.init(rawValue:)) ?? .always
             if let data = defaults.data(forKey: "routing"), let value = try? JSONDecoder().decode(RoutingSettings.self, from: data) {
                 routing = value
@@ -355,6 +357,11 @@ final class AmeliaModel: ObservableObject {
         defaults?.set(value.rawValue, forKey: "switchMode")
     }
 
+    func setDisconnectINCYOnConnect(_ enabled: Bool) {
+        disconnectINCYOnConnect = enabled
+        defaults?.set(enabled, forKey: "disconnectINCYOnConnect")
+    }
+
     func changeRouting(_ value: RoutingSettings) {
         guard value != routing else { return }
         routing = value
@@ -380,7 +387,9 @@ final class AmeliaModel: ObservableObject {
         guard ready, !locations.isEmpty, !recoveryNeeded else { return }
         let alreadyRequested = requested
         requested = true
-        if (userInitiated || best), mode == .proxy, lease == nil { proxyPermission.begin() }
+        let startingProxyByRequest = (userInitiated || best) && mode == .proxy && lease == nil
+        let shouldDisconnectINCY = startingProxyByRequest && disconnectINCYOnConnect
+        if startingProxyByRequest { proxyPermission.begin() }
         if best {
             manualLocation = nil
             stableManualUntil = nil
@@ -401,8 +410,25 @@ final class AmeliaModel: ObservableObject {
             guard !Task.isCancelled, let self, requestID == id else { return }
             if let delay { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, requestID == id else { return }
+            if shouldDisconnectINCY, disconnectINCYOnConnect {
+                await requestINCYDisconnect(id: id)
+                guard !Task.isCancelled, requestID == id else { return }
+            }
             await run(id: id, measureBest: best || (selected == nil && !alreadyRequested))
         }
+    }
+
+    private func requestINCYDisconnect(id: UUID) async {
+        let url = URL(string: "incy://disconnect")!
+        let workspace = NSWorkspace.shared
+        guard workspace.urlForApplication(toOpen: url) != nil else { return }
+        detail = "Запрашиваем отключение INCY…"
+        let options = NSWorkspace.OpenConfiguration()
+        options.activates = false
+        let app = try? await workspace.open(url, configuration: options)
+        guard !Task.isCancelled, requestID == id else { return }
+        detail = nil
+        log(app != nil ? "В INCY отправлен запрос на отключение" : "Не удалось отправить запрос на отключение INCY")
     }
 
     func disconnect() {
