@@ -63,7 +63,7 @@ if [[ -n "$public_key" ]]; then
     if [[ "${AMELIA_ENABLE_VPN:-0}" == 1 ]]; then feed=appcast-vpn.xml; fi
     plist="$bundle/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $public_key" \
-        -c "Add :SUFeedURL string https://github.com/rbntermit/amelia-net-macos/releases/latest/download/$feed" \
+        -c "Add :SUFeedURL string https://sub.ameliajustamelia.com:9443/app/macos/$feed" \
         -c 'Add :SUEnableAutomaticChecks bool true' -c 'Add :SUAutomaticallyUpdate bool false' \
         -c 'Add :SUVerifyUpdateBeforeExtraction bool true' -c 'Add :SURequireSignedFeed bool true' \
         -c 'Add :SUSignedFeedFailureExpirationInterval integer 0' "$plist"

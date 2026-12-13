@@ -13,7 +13,7 @@ trap 'rm -rf -- "$work"' EXIT
 bash Scripts/prepare-sparkle.sh "$work/sparkle"
 generate="$work/sparkle/bin/generate_appcast"
 sign="$work/sparkle/bin/sign_update"
-prefix="https://github.com/rbntermit/amelia-net-macos/releases/download/$tag/"
+prefix="https://sub.ameliajustamelia.com:9443/app/macos/"
 
 for suffix in "" "-vpn"; do
     name="Amelia.Net-$version-macOS-universal$suffix.dmg"
