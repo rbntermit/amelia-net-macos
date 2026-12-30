@@ -29,6 +29,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    func applicationDidHide(_ notification: Notification) {
+        model.stopSpeed()
+        model.speedPlan = nil
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         model.shutdown()
@@ -80,6 +85,13 @@ private struct AmeliaCommands: Commands {
             Divider()
             Button("Подключение") { show(.home) }.keyboardShortcut("1")
             Button("Локации") { show(.locations) }.keyboardShortcut("l")
+            Button("Скорость выбранной локации…") {
+                if let location = model.selected {
+                    show(.locations)
+                    model.prepareSpeed(.single, candidates: [location])
+                }
+            }.keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(model.selected == nil || model.speedBusy)
             Button("Журнал") { show(.journal) }.keyboardShortcut("j")
             Button("Диагностика") { show(.diagnostics) }.keyboardShortcut("d", modifiers: [.command, .shift])
             Button("Обновить подписку") { Task { await model.refresh() } }.keyboardShortcut("r")
@@ -100,7 +112,7 @@ private struct CheckAppUpdatesCommand: View {
 
     var body: some View {
         Button("Проверить обновления…") {
-            if !updater.installsUpdates { showSettings() }
+            showSettings()
             updater.check()
         }
         .disabled(!updater.canCheck)
@@ -129,7 +141,9 @@ private struct MenuActions: View {
             .disabled(!model.requested && (model.locations.isEmpty || !model.ready || model.recoveryNeeded))
         Button("Подключить лучший") { model.connect(best: true) }
             .disabled(model.locations.isEmpty || !model.ready || model.recoveryNeeded)
+        if model.speedBusy { Button("Остановить замер", action: model.stopSpeed).disabled(model.speedStopping) }
         Button("Локации") { show(.locations) }
+        Button("Диагностика") { show(.diagnostics) }
         Button("Настройки") { show(.settings) }
         Button("Открыть Amelia.Net") { show(.home) }
         Divider()
@@ -143,11 +157,18 @@ private struct MenuActions: View {
     }
 }
 
+#if !AMELIA_MODEL_CHECKS
 @main
 @MainActor
 struct Launcher {
     static func main() {
         signal(SIGPIPE, SIG_IGN)
-        AmeliaApp.main()
+        let arguments = CommandLine.arguments
+        if arguments.count == 3 && arguments[1] == "--capture-fixtures" {
+            ScreenshotCapture.run(destination: URL(fileURLWithPath: arguments[2], isDirectory: true))
+        } else {
+            AmeliaApp.main()
+        }
     }
 }
+#endif

@@ -4,6 +4,7 @@ import Foundation
 enum RoutingMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case recommended = "Рекомендуемый", russianDirect = "Российские сайты напрямую", all = "Всё через Amelia"
     var id: String { rawValue }
+    var title: String { self == .russianDirect ? "Российские сайты и IP напрямую" : rawValue }
 }
 
 enum SiteRoute: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -20,7 +21,7 @@ func siteDomain(_ input: String) -> String? {
     let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
     let address = text.contains("://") ? text : "https://" + text
     guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-          url.user == nil, url.password == nil, var host = url.host?.lowercased() else { return nil }
+          var host = url.host?.lowercased() else { return nil }
     if host.hasPrefix("www.") { host.removeFirst(4) }
     if host.hasSuffix(".") { host.removeLast() }
     let labels = host.split(separator: ".", omittingEmptySubsequences: false)
@@ -43,23 +44,25 @@ enum CoreConfiguration {
 
     static func make(location: Location, port: Int?, probe: Int, profile: RouteProfile?,
                      settings: RoutingSettings, geo: Bool, vpn: Bool) throws -> Data {
-        let outbound = try JSONSerialization.jsonObject(with: location.outbound)
+        var graph = try ProfileConfig(data: location.outbound)
+        let directTag = try graph.helperTag("direct")
+        let dnsTag = try graph.helperTag("dns")
         func http(_ tag: String, _ port: Int) -> [String: Any] {
             ["tag": tag, "listen": "127.0.0.1", "port": port, "protocol": "http"]
         }
         func field(_ tag: String, _ key: String, _ values: [String]) -> [String: Any] {
-            ["type": "field", "outboundTag": tag, key: values]
+            ["type": "field", "outboundTag": tag == "direct" ? directTag : graph.primary, key: values]
         }
         var rules = [field("amelia", "inboundTag", ["probe"])]
         var inbounds = [http("probe", probe)]
         if let port { inbounds.append(http("web", port)) }
-        var outbounds: [Any] = [outbound, ["protocol": "freedom", "tag": "direct"]]
+        var outbounds = graph.outbounds + [["protocol": "freedom", "tag": directTag]]
         if vpn {
             let sniffing: [String: Any] = ["enabled": true, "destOverride": ["http", "tls", "quic"], "routeOnly": true]
             inbounds.append(["tag": "packet", "protocol": "tun", "settings": ["mtu": mtu],
                              "sniffing": sniffing])
-            outbounds.append(["protocol": "dns", "tag": "dns"])
-            rules.append(["type": "field", "inboundTag": ["packet"], "port": 53, "outboundTag": "dns"])
+            outbounds.append(["protocol": "dns", "tag": dnsTag])
+            rules.append(["type": "field", "inboundTag": ["packet"], "port": 53, "outboundTag": dnsTag])
         }
         func domains(_ tag: String, _ values: [String]) {
             if !values.isEmpty { rules.append(field(tag, "domain", values)) }
@@ -70,6 +73,7 @@ enum CoreConfiguration {
         let useGeo = settings.mode == .russianDirect && geo
         let routes = profile ?? RouteProfile()
         domains("amelia", Contract.exitHosts.map { "full:" + $0 })
+        domains("direct", Contract.siteHosts.map { "full:" + $0 })
         for domain in settings.personal.keys.sorted(by: { ($0.count, $0) > ($1.count, $1) }) {
             let tag = settings.personal[domain] == .direct ? "direct" : "amelia"
             domains(tag, ["domain:" + domain])
@@ -82,11 +86,22 @@ enum CoreConfiguration {
                     + (useGeo ? ["geosite:category-ru"] : []))
             ips("direct", routes.directIP.compactMap { ipMatcher($0, geo: useGeo) } + (useGeo ? ["geoip:ru"] : []))
         }
+        var routing = graph.routing
+        if let original = routing["rules"] as? [[String: Any]] { rules.append(contentsOf: original) }
+        let fallback = graph.outbounds.first?["tag"] as? String ?? graph.primary
+        if graph.groups[fallback] != nil {
+            rules.append(["type": "field", "network": "tcp,udp", "outboundTag": fallback])
+        }
+        if routing["domainStrategy"] == nil {
+            let needsIP = useGeo || !routes.proxyIP.isEmpty || !routes.directIP.isEmpty
+            routing["domainStrategy"] = needsIP ? "IPOnDemand" : "AsIs"
+        }
+        routing["rules"] = rules.map(graph.apply)
         let config: [String: Any] = [
             "log": ["loglevel": "none"], "inbounds": inbounds, "outbounds": outbounds,
-            "dns": ["hosts": ["dns.adguard-dns.com": "94.140.14.14"],
+            "dns": graph.dns ?? ["hosts": ["dns.adguard-dns.com": "94.140.14.14"],
                     "servers": ["https://dns.adguard-dns.com/dns-query"], "queryStrategy": "UseIP"],
-            "routing": ["domainStrategy": useGeo ? "IPIfNonMatch" : "AsIs", "rules": rules]
+            "routing": routing
         ]
         return try JSONSerialization.data(withJSONObject: config, options: [.sortedKeys, .withoutEscapingSlashes])
     }
@@ -148,15 +163,15 @@ enum LocationOrder {
 
     static func order(_ locations: [Location], after: Location?, expired: Bool,
                       measurements: [String: Measurement], quarantine: [String: Date],
-                      hints: OperatorHints?, preferred: String?, now: Date = Date()) -> [Location] {
+                      hints: OperatorHints?, preferred: String?, best: Bool = false, now: Date = Date()) -> [Location] {
         var source = locations
-        if let after, let index = locations.firstIndex(where: { $0.id == after.id || $0.name == after.name }) {
+        if let after, let index = locations.firstIndex(where: { $0.id == after.id }) {
             source = Array(locations.dropFirst(index + 1)) + Array(locations.prefix(index))
         }
         func score(_ location: Location) -> (Int, Int, Int) {
             guard !location.reserve else { return (7, 0, 0) }
             guard !location.moscow else { return (6, 0, 0) }
-            let last = measurements[location.id].flatMap { now.timeIntervalSince($0.at) <= 900 ? $0 : nil }
+            let last = measurements[location.id].flatMap { (0...900).contains(now.timeIntervalSince($0.at)) ? $0 : nil }
             let blocked = hints?.bad?.contains { $0.matches(location) } == true && last?.milliseconds == nil
             let failed = last != nil && last?.milliseconds == nil
             let quarantined = quarantine[location.id].map { $0 > now } == true
@@ -167,6 +182,7 @@ enum LocationOrder {
             if quarantined { return (5, 0, 0) }
             if failed { return (4, 0, 0) }
             if blocked { return (3, 0, 0) }
+            if !best { return (0, 0, 0) }
             if let good = hints?.good?.first(where: { $0.matches(location) }) {
                 return (0, -(good.ok ?? 0), last?.milliseconds ?? Int.max)
             }

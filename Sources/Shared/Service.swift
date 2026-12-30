@@ -62,7 +62,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sen
 enum AmeliaService {
     static func request(_ url: URL, route: HTTPRoute = .direct, timeout: Double = 6, maxBytes: Int = 262_144,
                         method: String = "GET", json: [String: Any]? = nil,
-                        manual: Bool = false) async throws -> (Data, HTTPURLResponse) {
+                        manual: Bool = false, prefixOnly: Bool = false) async throws -> (Data, HTTPURLResponse) {
         let settings = URLSessionConfiguration.ephemeral
         settings.timeoutIntervalForRequest = timeout
         settings.timeoutIntervalForResource = timeout
@@ -106,10 +106,11 @@ enum AmeliaService {
         }
         let (bytes, response) = try await session.bytes(for: request)
         guard let response = response as? HTTPURLResponse,
-              method == "HEAD" || response.expectedContentLength <= maxBytes else { throw AmeliaError.request }
+              prefixOnly || method == "HEAD" || response.expectedContentLength <= maxBytes else { throw AmeliaError.request }
         var body = Data()
         if maxBytes > 0 && method != "HEAD" {
             for try await byte in bytes {
+                if prefixOnly && body.count == maxBytes { break }
                 guard body.count < maxBytes else { throw AmeliaError.request }
                 body.append(byte)
             }
@@ -117,16 +118,38 @@ enum AmeliaService {
         return (body, response)
     }
 
+    static func restrictedNetwork(mirror: String?) async -> Bool {
+        let local = ["https://ya.ru", "https://www.gosuslugi.ru", "https://vk.com"]
+        var external = ["https://www.google.com/generate_204", "https://1.1.1.1/cdn-cgi/trace"]
+        if let mirror, Contract.mirrors.contains(mirror) { external.append(Contract.url(mirror, "/").absoluteString) }
+        guard await reachable(local, route: .direct, timeout: 4, anyResponse: true) != nil else { return false }
+        return await reachable(external, route: .direct, timeout: 4, anyResponse: true) == nil
+    }
+
+    static func resolves() async -> Bool {
+        await Task.detached(priority: .utility) {
+            var result: UnsafeMutablePointer<addrinfo>?
+            let status = getaddrinfo(Contract.mirrors[0], nil, nil, &result)
+            if let result { freeaddrinfo(result) }
+            return status == 0
+        }.value
+    }
+
+    static func subscriptionMirrors(_ last: String?) -> [String] {
+        var list = Contract.mirrors
+        if let last, let index = list.firstIndex(of: last) {
+            list.remove(at: index)
+            list.insert(last, at: 0)
+        }
+        return list
+    }
+
     static func subscription(key: String, previous: Subscription?, proxy: Int?, recovery: Bool = false,
                              manual: Bool = false) async throws -> Subscription {
-        var mirrors = recovery ? Contract.siteHosts : Contract.mirrors
-        if !recovery, let prior = previous?.mirror, let index = mirrors.firstIndex(of: prior) {
-            mirrors.remove(at: index)
-            mirrors.insert(prior, at: 0)
-        }
+        let mirrors = subscriptionMirrors(previous?.mirror)
         let routes: [HTTPRoute] = proxy.map { [.proxy($0), .direct] } ?? [.direct]
         var notFound = false
-        let deadline = recovery ? Date().addingTimeInterval(10) : .distantFuture
+        let deadline = recovery ? Date().addingTimeInterval(22) : .distantFuture
         for route in routes {
             for mirror in mirrors {
                 try Task.checkCancellation()
@@ -138,6 +161,8 @@ enum AmeliaService {
                 guard (200...299).contains(response.statusCode),
                       var fresh = try? Subscription.parse(data: data, key: key, response: response, mirror: mirror) else { continue }
                 fresh.routes = fresh.routes ?? previous?.routes
+                guard let first = fresh.locations.first,
+                      (try? await CoreCheck.validate(first, routes: fresh.routes, settings: RoutingSettings())) != nil else { continue }
                 return fresh
             }
         }
@@ -225,10 +250,17 @@ enum AmeliaService {
                     if case .proxy = route { payload["path"] = "tunnel" }
                     else { payload["path"] = "direct" }
                 }
-                guard let (data, res) = try? await request(Contract.url(host, path), route: route, timeout: 5,
-                                                           maxBytes: 65_536, json: payload, manual: manual) else { continue }
-                if (200...299).contains(res.statusCode) { return data }
-                if [400, 429].contains(res.statusCode) { throw AmeliaError.request }
+                do {
+                    let (data, res) = try await request(Contract.url(host, path), route: route, timeout: 5,
+                                                        maxBytes: 65_536, json: payload, manual: manual)
+                    if (200...299).contains(res.statusCode) { return data }
+                    if path != "/app/support/thread" || [400, 429].contains(res.statusCode) { throw AmeliaError.request }
+                } catch let error as URLError where [.cannotFindHost, .cannotConnectToHost, .dnsLookupFailed].contains(error.code) {
+                    continue
+                } catch {
+                    // An unanswered POST may already have reached support.
+                    if path != "/app/support/thread" { throw error }
+                }
             }
         }
         throw AmeliaError.request

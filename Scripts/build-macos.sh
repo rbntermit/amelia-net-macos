@@ -52,7 +52,9 @@ cp LICENSE "$resources/Amelia-LICENSE.txt"
 sparkle="$staging/sparkle"
 swift_args=(-swift-version 5 -O -parse-as-library)
 if [[ -n "$public_key" || "${AMELIA_CHECK_UPDATER:-0}" == 1 ]]; then
-    bash Scripts/prepare-sparkle.sh "$sparkle"
+    channel=proxy
+    if [[ "${AMELIA_ENABLE_VPN:-0}" == 1 ]]; then channel=vpn; fi
+    bash Scripts/build-sparkle.sh "$sparkle" "$channel"
     swift_args+=(-D AMELIA_SPARKLE -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker '@executable_path/../Frameworks')
     mkdir -p "$bundle/Contents/Frameworks"
     ditto "$sparkle/Sparkle.framework" "$bundle/Contents/Frameworks/Sparkle.framework"
@@ -64,7 +66,7 @@ if [[ -n "$public_key" ]]; then
     plist="$bundle/Contents/Info.plist"
     /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $public_key" \
         -c "Add :SUFeedURL string https://sub.ameliajustamelia.com:9443/app/macos/$feed" \
-        -c 'Add :SUEnableAutomaticChecks bool true' -c 'Add :SUAutomaticallyUpdate bool false' \
+        -c 'Add :SUShowReleaseNotes bool false' -c 'Add :SUEnableAutomaticChecks bool true' -c 'Add :SUAutomaticallyUpdate bool false' \
         -c 'Add :SUVerifyUpdateBeforeExtraction bool true' -c 'Add :SURequireSignedFeed bool true' \
         -c 'Add :SUSignedFeedFailureExpirationInterval integer 0' "$plist"
 fi
@@ -101,7 +103,7 @@ for arch in arm64 x86_64; do
     xcrun swiftc "${swift_args[@]}" -target "$arch-apple-macos$deployment" \
         -module-name AmeliaNet "${shared[@]}" Sources/App/*.swift -o "$slice/AmeliaNet"
     xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos$deployment" -module-name AmeliaWatchdog \
-        Sources/Shared/Subscription.swift Sources/Shared/Storage.swift Sources/Shared/SystemProxy.swift \
+        Sources/Shared/Subscription.swift Sources/Shared/ProfileConfig.swift Sources/Shared/Storage.swift Sources/Shared/SystemProxy.swift \
         Sources/Watchdog/main.swift -o "$slice/amelia-proxy-watchdog"
     if [[ "${AMELIA_ENABLE_VPN:-0}" == 1 || "${AMELIA_CHECK_VPN:-0}" == 1 ]]; then
         (

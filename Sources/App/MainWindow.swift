@@ -44,7 +44,21 @@ struct MainWindow: View {
         .foregroundStyle(Brand.text)
         .tint(Brand.sky)
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $model.showImport, onDismiss: { keyInput = "" }) {
+        .onDisappear { model.stopSpeed(); model.speedPlan = nil }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { event in
+            if let window = event.object as? NSWindow, window.title == "Amelia.Net" {
+                model.stopSpeed()
+                model.speedPlan = nil
+            }
+        }
+        .sheet(item: $model.speedPlan) { plan in SpeedConfirmation(model: model, plan: plan) }
+        .sheet(isPresented: $model.showImport, onDismiss: {
+            keyInput = ""
+            if let text = model.queuedReplacement {
+                model.queuedReplacement = nil
+                model.pendingKey = text
+            }
+        }) {
             VStack(alignment: .leading, spacing: 18) {
                 HStack { Brand.image("ic_amelia_logo").resizable().scaledToFit().frame(width: 34, height: 34)
                     Text("Импорт подписки").font(.title2.bold()) }
@@ -68,13 +82,13 @@ struct MainWindow: View {
         .fileImporter(isPresented: $importFile, allowedContentTypes: [.plainText, .data]) { result in
             if case .success(let url) = result { Task { await model.importFile(url) } }
         }
-        .alert("Заменить ключ подписки?", isPresented: Binding(get: { model.ready && model.pendingKey != nil },
+        .alert("Заменить текущую подписку и очистить её данные?", isPresented: Binding(get: { model.ready && model.pendingKey != nil },
                                                                set: { if !$0 { model.pendingKey = nil } })) {
             Button("Оставить текущий", role: .cancel) { model.pendingKey = nil }
             if let key = model.pendingKey {
                 Button("Заменить") {
                     model.pendingKey = nil
-                    Task { await model.importInput(key) }
+                    Task { await model.importInput(key, confirmed: true) }
                 }
             }
         }

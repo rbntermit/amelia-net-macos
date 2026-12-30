@@ -15,13 +15,19 @@ import (
 const maxConfig = 1024 * 1024
 
 func run() int {
-	if len(os.Args) != 2 || (os.Args[1] != "session" && os.Args[1] != "check") {
+	if len(os.Args) != 2 || (os.Args[1] != "session" && os.Args[1] != "check" && os.Args[1] != "speed" && os.Args[1] != "route") {
 		return 64
 	}
 	input := bufio.NewReaderSize(os.Stdin, maxConfig)
 	config, err := input.ReadSlice('\n')
 	if err != nil {
 		return 65
+	}
+	if os.Args[1] == "route" {
+		return explain(config, os.Stdout)
+	}
+	if os.Args[1] == "speed" {
+		return runSpeed(config, input, os.Stdout)
 	}
 	running, err := core.StartInstance("json", config)
 	if err != nil {

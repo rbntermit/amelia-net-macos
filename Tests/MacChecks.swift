@@ -42,8 +42,8 @@ struct MacChecks {
         let ordered = LocationOrder.order([first, second], after: nil, expired: false,
             measurements: [first.id: Measurement(at: stamp, milliseconds: 85),
                            second.id: Measurement(at: stamp, milliseconds: 42)],
-            quarantine: [:], hints: nil, preferred: nil, now: stamp)
-        expect(ordered.first == second, "auto pick by most recent ping")
+            quarantine: [:], hints: nil, preferred: nil, best: true, now: stamp)
+        expect(ordered.first == second, "best uses recent ping")
         expect(LocationOrder.order([first, second], after: first, expired: false, measurements: [:],
             quarantine: [:], hints: nil, preferred: nil) == [second], "failover rotates in subscription order")
         expect(!SwitchMode.automatic.allows(manual: true, locked: false), "manual switch policy")
@@ -67,7 +67,19 @@ struct MacChecks {
         let bypass = installed.merging(["ExceptionsList": ["fixture.example.invalid"]]) { _, new in new }
         expect(SystemProxy.publishedPort(for: target, settings: bypass as CFDictionary) == nil, "proxy exceptions are honored")
         try appReleases()
-        for location in subscription.locations {
+        expect(subscription.used == 3, "usage")
+        expect(siteDomain("https://name:password@www.Example.ru.:443/p?a=b") == "example.ru", "strip private URL components")
+        expect(siteDomain("https://пример.рф/") == "xn--e1afmkfd.xn--p1ai", "IDN")
+        expect(AmeliaService.subscriptionMirrors(Contract.mirrors[4]) == [Contract.mirrors[4]] + Array(Contract.mirrors.prefix(4)), "mirror order")
+        expect(SiteResult.label(302) == SiteResult.label(404) && SiteResult.label(403) != SiteResult.label(404)
+            && SiteResult.label(429) != SiteResult.label(403) && SiteResult.label(503) != SiteResult.label(204), "service outcomes")
+        expect(!SiteResult.gemini("forbidden") && SiteResult.gemini("not available in your country"), "explicit country signal")
+        expect(LocationOrder.order([first, second], after: nil, expired: false,
+            measurements: [second.id: Measurement(at: stamp, milliseconds: 1)], quarantine: [:],
+            hints: nil, preferred: second.id).first == first, "auto preserves subscription order")
+        let additional = try migration()
+        try speedChecks()
+        for location in subscription.locations + additional {
             let probe = try unusedLoopbackPort()
             let config = try CoreConfiguration.make(location: location, port: nil, probe: probe, profile: subscription.routes,
                 settings: RoutingSettings(mode: .russianDirect, personal: ["example.net": .direct]), geo: true, vpn: false)
@@ -80,25 +92,92 @@ struct MacChecks {
         print("PASS subscription, routing, redaction, REALITY/XHTTP, Hysteria2, HTTP proxy, HTTPS CONNECT and EOF")
     }
 
-    static func appReleases() throws {
-        func row(_ tag: String, draft: Bool = false, vpn: Bool = false, state: String = "uploaded") -> [String: Any] {
-            let version = tag.dropFirst()
-            let suffix = vpn ? "-vpn" : ""
-            return ["tag_name": tag, "draft": draft, "assets": [
-                ["name": "Amelia.Net-\(version)-macOS-universal\(suffix).dmg", "state": state]
-            ]]
+    static func speedChecks() throws {
+        let data = Data("""
+        socks://127.0.0.1:23341#Twin
+        socks://127.0.0.1:23342#Twin
+        socks://127.0.0.1:23343#Third
+        socks://127.0.0.1:23344#%D0%A2%D0%BE%D0%BB%D1%8C%D0%BA%D0%BE%20Telegram
+        """.utf8)
+        let rows = try Subscription.parse(data: data, key: nil).locations
+        expect(rows.count == 4 && rows[0].name == rows[1].name && rows[0].id != rows[1].id, "distinct identical names")
+        let original = rows.map(\.id)
+        let current = rows[1]
+        let revision = UUID()
+        var plan = SpeedPlan(.compare, locations: rows + [rows[0]], revision: revision)
+        expect(plan.targets == Array(original.prefix(3)) && plan.total == 30, "deduplication and Telegram reserve")
+        plan.mode = .quick
+        expect(plan.total == 6, "quick cap")
+        expect(plan.valid(current: revision, busy: false, online: true), "current plan")
+        expect(!plan.valid(current: revision, busy: true, online: true), "busy or cleaning")
+        expect(!plan.valid(current: revision, busy: false, online: false), "offline")
+        for _ in ["B", "A", "replacement", "edited profiles"] {
+            expect(!plan.valid(current: UUID(), busy: false, online: true), "stale confirmation")
         }
-        let data = try JSONSerialization.data(withJSONObject: [
-            row("v1.9.9"), row("v1.10.0"), row("v2.0.0", draft: true),
-            row("v3.0.0", vpn: true), row("v4.0.0", state: "open"), row("v7.0.0/delete")
-        ])
-        let proxy = try AppRelease.latest(in: data, current: "1.9.0", vpn: false)
-        expect(proxy?.version == "1.10.0", "preview checks ignore drafts and unfinished assets and compare numeric versions")
-        expect(proxy?.page.path.hasSuffix("/v1.10.0") == true, "preview opens the known official release")
-        let vpn = try AppRelease.latest(in: data, current: "1.9.0", vpn: true)
-        expect(vpn?.version == "3.0.0", "VPN updates stay on the matching distribution")
-        let current = try AppRelease.latest(in: data, current: "1.10.0", vpn: false)
-        expect(current == nil, "the release checker does not offer a downgrade or reinstall")
+        let stamp = Date()
+        let value = SpeedValue(mbps: 20, time: stamp)
+        var round = SpeedRound(targets: plan.targets, mode: .quick)
+        round.outcomes[original[0]] = .value(value)
+        round.outcomes[original[1]] = .failed
+        round.stopped = true
+        expect(round.remaining == [original[2]] && round.retry.isEmpty, "interrupted queue")
+        let resume = SpeedPlan(.resume, locations: rows.filter { round.remaining.contains($0.id) }, revision: revision, mode: round.mode)
+        expect(resume.total == 2 && resume.targets == [original[2]], "confirm remaining only")
+        round.stopped = false
+        round.outcomes[original[2]] = .value(SpeedValue(mbps: 18, time: stamp))
+        expect(round.retry == [original[1]] && round.ranked(at: stamp).map(\.id) == [original[0], original[2]], "rank and retry")
+        expect(round.ranked(at: stamp.addingTimeInterval(86400)).isEmpty, "24 hour expiration")
+        plan.selected = []
+        expect(!plan.valid(current: revision, busy: false, online: true), "empty")
+        expect(SpeedPlan(.compare, locations: [rows[3]], revision: revision).targets.isEmpty, "reserve only")
+        expect(current == rows[1] && original == rows.map(\.id), "model inputs unmodified")
+    }
+
+    static func migration() throws -> [Location] {
+        let legacy = Data("""
+        {"remarks":"Example","outbounds":[
+          {"tag":"edge","protocol":"vless","settings":{"vnext":[
+            {"address":"127.0.0.1","port":24001,"users":[
+              {"id":"00000000-0000-4000-8000-000000000001","encryption":"none"},
+              {"id":"00000000-0000-4000-8000-000000000002","encryption":"none"}]},
+            {"address":"::1","port":24002,"users":[{"id":"00000000-0000-4000-8000-000000000003","encryption":"none"}]}]}},
+          {"tag":"backup","protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":24003,
+            "users":[{"user":"test","pass":"fixture"}]}]}}],
+          "routing":{"rules":[{"type":"field","domain":["domain:example.invalid"],"outboundTag":"edge"}]}}
+        """.utf8)
+        let row = try Subscription.parse(data: legacy.base64EncodedData(), key: nil).locations[0]
+        let graph = try ProfileConfig(data: row.outbound)
+        expect(graph.outbounds.compactMap { $0["tag"] as? String } == ["edge","edge-2","edge-3","backup"], "preserved tags and order")
+        expect(graph.speedOutbound == nil && graph.groups["edge"] != nil, "no ambiguous speed route")
+        let bytes = try CoreConfiguration.make(location: row, port: nil, probe: 2000, profile: nil,
+            settings: RoutingSettings(mode: .all), geo: false, vpn: false)
+        let text = String(decoding: bytes, as: UTF8.self)
+        expect(!text.contains("vnext") && text.contains("roundRobin") && text.contains("balancerTag")
+            && text.contains("example.invalid") && text.contains("fixture"), "flat outbound migration and rule")
+        let collision = String(decoding: legacy, as: UTF8.self).replacingOccurrences(of: "backup", with: "edge-other")
+        let unrelated = try ProfileConfig(data: Data(collision.utf8))
+        expect(unrelated.groups["edge"] == nil, "prefix collision")
+        let vision = "vless://00000000-0000-4000-8000-000000000001@edge.example.invalid:443?security=tls&flow=xtls-rprx-vision"
+        return [row, try Subscription.parse(data: Data(vision.utf8), key: nil).locations[0]]
+    }
+
+    static func appReleases() throws {
+        for vpn in [false, true] {
+            let suffix = vpn ? "-vpn" : ""
+            let signature = Data(repeating: 0, count: 64).base64EncodedString()
+            let feed = """
+            <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>
+            <enclosure url="\(AppRelease.base)Amelia.Net-1.2.3-macOS-universal\(suffix).dmg" length="12" sparkle:edSignature="\(signature)"/>
+            </item></channel></rss>
+            """
+            // Structural fixture only. It must never enter a signed installation path.
+            try AppRelease.validate(Data(feed.utf8), vpn: vpn)
+            expect((try? AppRelease.validate(Data(feed.utf8), vpn: !vpn)) == nil, "wrong channel")
+            for other in ["http://example.invalid/", "https://github.com/", AppRelease.base + "../", "https://sub.ameliajustamelia.com@other.invalid/"] {
+                let bad = feed.replacingOccurrences(of: AppRelease.base, with: other)
+                expect((try? AppRelease.validate(Data(bad.utf8), vpn: vpn)) == nil, "untrusted feed")
+            }
+        }
     }
 
     static func launch(_ engine: URL, bundle: URL, command: String, config: Data) throws -> (Process, Pipe, Pipe) {

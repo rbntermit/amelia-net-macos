@@ -7,7 +7,7 @@ import SwiftUI
 
 enum Phase: Equatable {
     case off, starting, checking, switching, connected, limited, offline, paused, manualFailed, failed
-    case proxyNotEffective, permission
+    case proxyNotEffective, permission, dnsFailure, restricted
 
     var title: String {
         switch self {
@@ -18,6 +18,8 @@ enum Phase: Equatable {
         case .connected: "Подключено"
         case .limited: "Резервная локация · только Telegram"
         case .offline: "На Mac нет интернета"
+        case .dnsFailure: "Не отвечает DNS"
+        case .restricted: "Возможны ограничения мобильной сети"
         case .paused: "Ожидаем пробуждения Mac"
         case .manualFailed: "Выбранная локация не отвечает"
         case .failed: "Локации не ответили"
@@ -76,6 +78,7 @@ final class AmeliaModel: ObservableObject {
     @Published var pinging = false
     @Published var ready = false
     @Published var pendingKey: String?
+    var queuedReplacement: String?
     @Published var recoveryNeeded = false
     @Published var mode: ConnectionMode = .proxy
     @Published private(set) var disconnectINCYOnConnect = false
@@ -93,6 +96,8 @@ final class AmeliaModel: ObservableObject {
 
     let vpn = VPNController()
     let updater = AppUpdater()
+    private(set) var activeConfiguration: Data?
+    private(set) var activeAssets: URL?
     var core: CoreProcess?
     var lease: ProxyLease?
     private var stoppedCore: CoreProcess?
@@ -104,13 +109,48 @@ final class AmeliaModel: ObservableObject {
     var locations: [Location] { subscription?.locations ?? [] }
 
     private let path = NWPathMonitor()
-    private let defaults: UserDefaults?
+    let defaults: UserDefaults?
+    @Published var speedPlan: SpeedPlan?
+    @Published var speedRound: SpeedRound?
+    @Published var singleSpeed: SpeedRound?
+    @Published var speedLink: SpeedLink?
+    @Published var speedBusy = false
+    @Published var speedStopping = false
+    @Published var speedSingle = false
+    @Published var speedCache = [String: SpeedValue]()
+    @Published var measuring = false
+    @Published var geoDate: Date?
+    @Published var updatingGeo = false
+    @Published var diagnosticsScope = ""
+    @Published var connectionTest = ""
+    @Published var routingCheck = ""
+    @Published var notifications = false
+    @Published var reconnectAtLaunch = false
+    @Published var loginEnabled = false
+    @Published var hiddenNews = ""
+    @Published var siteRetry: String?
+    @Published var sending = false
+    var lastSent: (String, Date)?
+    var readingSupport = false
+    var lastThreadCheck: Date?
+    @Published var coreFailure: Date?
+    @Published var restrictionCheck = false
+    var accountRevision = UUID()
+    private var routingTask: Task<Void, Never>?
+    private var committed = RoutingSettings()
+    private var dnsFailed = false
+    var speedTask: Task<Void, Never>?
+    var speedWorker: SpeedWorker?
+    #if AMELIA_MODEL_CHECKS
+    var sampleFixture: (@MainActor (Location, SpeedMode) async -> SpeedValue?)?
+    #endif
+    @Published var speedRevision = UUID()
     private var instanceLock: Int32 = -1
     private var connection: Task<Void, Never>?
     private var refreshLoop: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
     private var hintsTask: Task<Void, Never>?
-    private var requestID = UUID()
+    private(set) var requestID = UUID()
     private var quarantine = [String: Date]()
     private var switches = [Date]()
     private var networkType = "other"
@@ -134,6 +174,12 @@ final class AmeliaModel: ObservableObject {
             if let data = defaults.data(forKey: "routing"), let value = try? JSONDecoder().decode(RoutingSettings.self, from: data) {
                 routing = value
             }
+            committed = routing
+            restrictionCheck = defaults.bool(forKey: "restrictionCheck")
+            notifications = defaults.bool(forKey: "notifications")
+            reconnectAtLaunch = defaults.bool(forKey: "reconnectAtLaunch")
+            hiddenNews = defaults.string(forKey: "hiddenNews") ?? ""
+            geoDate = defaults.object(forKey: "geoDate") as? Date
             switches = (defaults.array(forKey: "switches") as? [Date] ?? [])
                 .filter { Date().timeIntervalSince($0) < 1800 }
         }
@@ -158,17 +204,30 @@ final class AmeliaModel: ObservableObject {
             install(saved)
         } catch { notice = AmeliaError.keychain.localizedDescription }
         ready = true
+        readLoginStatus()
+        if reconnectAtLaunch, defaults?.bool(forKey: "lastConnected") == true, pendingKey == nil, !recoveryNeeded {
+            connect(userInitiated: true)
+        }
         if let incoming = pendingKey {
             pendingKey = nil
             acceptLink(incoming)
         }
         path.pathUpdateHandler = { [weak self] update in
             let internet = update.status == .satisfied
-            let type = update.usesInterfaceType(.wifi) ? "Wi-Fi" : update.usesInterfaceType(.wiredEthernet) ? "Ethernet" : "other"
+            let type = update.usesInterfaceType(.wifi) ? "Wi-Fi" : update.usesInterfaceType(.wiredEthernet) ? "Ethernet" : update.usesInterfaceType(.cellular) ? "cellular" : "other"
             let interfaces = update.availableInterfaces
                 .filter { $0.type == .wifi || $0.type == .wiredEthernet || $0.type == .cellular }
                 .map(\.name).sorted().joined(separator: ",")
-            Task { @MainActor in self?.networkDidChange(internet: internet, type: type, interfaces: interfaces) }
+            let link = SpeedLink.current(update)
+            Task { @MainActor in
+                guard let self else { return }
+                let previousLink = self.speedLink
+                let physicalChanged = previousLink?.fingerprint != link?.fingerprint
+                let linkChanged = self.pathKnown && previousLink != link
+                self.speedLink = link
+                if !self.pathKnown || linkChanged { self.resetSpeed(clear: linkChanged) }
+                self.networkDidChange(internet: internet, type: type, interfaces: interfaces, linkChanged: physicalChanged)
+            }
         }
         path.start(queue: DispatchQueue(label: "com.ameliajustamelia.macos.network"))
         refreshLoop = Task { [weak self] in
@@ -176,10 +235,16 @@ final class AmeliaModel: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(300))
                 guard !Task.isCancelled, let self else { return }
-                if let sub = subscription, Date().timeIntervalSince(sub.fetched) >= sub.interval {
+                discardExpiredSpeeds()
+                if notifications, screen != .support, let waiting = defaults?.object(forKey: "waitingSupport") as? Date,
+                   (0..<604800).contains(Date().timeIntervalSince(waiting)),
+                   lastThreadCheck.map({ Date().timeIntervalSince($0) >= 900 }) != false {
+                    await refreshSupport()
+                }
+                if let sub = subscription, cached || Date().timeIntervalSince(sub.fetched) >= sub.interval {
                     await refresh(silent: true)
                 }
-                if mode == .proxy, lastHintsAt.map({ Date().timeIntervalSince($0) >= 1800 }) != false {
+                if mode == .proxy, online, lastHintsAt.map({ Date().timeIntervalSince($0) >= 1800 }) != false {
                     refreshHints()
                 }
             }
@@ -224,9 +289,21 @@ final class AmeliaModel: ObservableObject {
         else { Task { await importInput(key) } }
     }
 
-    func importInput(_ text: String) async {
+    func importInput(_ text: String, confirmed: Bool = false) async {
         guard ready, !loading else { return }
         let key = parseKey(text)
+        if let key, key == subscription?.key {
+            showImport = false
+            await refresh()
+            return
+        }
+        if subscription != nil, !confirmed {
+            if showImport {
+                queuedReplacement = text
+                showImport = false
+            } else { pendingKey = text }
+            return
+        }
         loading = true
         notice = nil
         defer { loading = false }
@@ -236,6 +313,9 @@ final class AmeliaModel: ObservableObject {
                 fresh = try await AmeliaService.subscription(key: key, previous: nil, proxy: probePort)
             } else {
                 fresh = try Subscription.parse(data: Data(text.utf8), key: nil)
+            }
+            if let first = fresh.locations.first, key == nil {
+                try await CoreCheck.validate(first, routes: fresh.routes, settings: routing)
             }
             try await Task.detached { try SecureSubscription.save(fresh) }.value
             disconnect()
@@ -278,16 +358,18 @@ final class AmeliaModel: ObservableObject {
 
     func refresh(silent: Bool = false) async {
         guard ready, !loading, let previous = subscription, let key = previous.key else { return }
+        let network = pathKnown ? speedRevision : nil
         loading = true
         defer { loading = false }
         do {
             let fresh = try await AmeliaService.subscription(key: key, previous: previous, proxy: probePort, manual: pickedManually)
+            guard !Task.isCancelled, network == nil || network == speedRevision else { cached = true; return }
             try await Task.detached { try SecureSubscription.save(fresh) }.value
             let old = selected
             install(fresh)
             log("Подписка обновлена")
             if !silent { notice = "Подписка обновлена" }
-            if requested && (old != selected || previous.routes != fresh.routes) { connect() }
+            if requested && (old != selected || previous.locations != fresh.locations || previous.routes != fresh.routes) { connect() }
         } catch {
             cached = true
             if !silent { notice = "Зеркала недоступны. Используем последнюю рабочую подписку." }
@@ -300,17 +382,56 @@ final class AmeliaModel: ObservableObject {
         let name = reset ? nil : selected?.name
         let manualID = reset ? nil : manualLocation?.id ?? defaults?.string(forKey: "manualLocation")
         let manualName = reset ? nil : manualLocation?.name
+        let changedProfiles = subscription?.locations != fresh?.locations || subscription?.key != fresh?.key
+        let hadSubscription = subscription != nil
         subscription = fresh
+        if changedProfiles || reset {
+            resetSpeed(clear: reset || hadSubscription)
+            if reset { speedPlan = nil }
+        }
         cached = false
-        if reset {
+        if changedProfiles || reset {
+            pingTask?.cancel()
             measurements = [:]
+            lastCheck = nil
+            diagnostics = []
+            diagnosticsScope = ""
+            connectionTest = ""
+            routingCheck = ""
+            quarantine = [:]
+        }
+        if reset {
+            accountRevision = UUID()
+            lastThreadCheck = nil
+            coreFailure = nil
+            lastSent = nil
+            hiddenNews = ""
+            manualLocation = nil
+            stableManualUntil = nil
+            switches = []
+            journal = []
+            siteRetry = nil
+            pendingKey = nil
+            queuedReplacement = nil
+            try? FileManager.default.removeItem(at: journalFile)
+            for key in defaults?.dictionaryRepresentation().keys.map({ $0 }) ?? [] where
+                key.hasPrefix("preferred-") || ["hiddenNews", "switches", "installationID", "lastReply", "lastConnected", "lastReminder", "waitingSupport", "lastProbe", "lastCrash"].contains(key) {
+                defaults?.removeObject(forKey: key)
+            }
+            clearReminders()
             supportMessages = []
             supportStatus = nil
             quarantine = [:]
         }
-        manualLocation = locations.first { $0.id == manualID || $0.name == manualName }
+        scheduleReminders()
+        func match(_ values: [Location], _ id: String?, _ name: String?) -> Location? {
+            if let exact = values.first(where: { $0.id == id }) { return exact }
+            let fallback = values.filter { $0.name == name }
+            return fallback.count == 1 ? fallback.first : nil
+        }
+        manualLocation = match(locations, manualID, manualName)
         let allowed = locations.filter { canChoose($0) }
-        selected = allowed.first { $0.id == savedID || $0.name == name }
+        selected = match(allowed, savedID, name)
         persistChoice()
     }
 
@@ -320,6 +441,7 @@ final class AmeliaModel: ObservableObject {
     }
 
     func choose(_ location: Location, back: Bool = false) {
+        if back { log("Возврат к выбранной локации по запросу") }
         selected = location
         manualLocation = location
         stableManualUntil = back ? Date().addingTimeInterval(600) : nil
@@ -329,6 +451,14 @@ final class AmeliaModel: ObservableObject {
 
     func canChoose(_ location: Location) -> Bool {
         subscription?.expired == true || (!location.reserve && !location.moscow) || manualLocation?.id == location.id
+    }
+
+    func automatic() {
+        manualLocation = nil
+        stableManualUntil = nil
+        selected = nil
+        persistChoice()
+        if requested { connect() }
     }
 
     func leaveReserve() {
@@ -365,13 +495,32 @@ final class AmeliaModel: ObservableObject {
     func changeRouting(_ value: RoutingSettings) {
         guard value != routing else { return }
         routing = value
-        defaults?.set(try? JSONEncoder().encode(routing), forKey: "routing")
-        if requested { connect() }
+        routingTask?.cancel()
+        routingTask = Task {
+            do {
+                while let target = selected ?? locations.first {
+                    let routes = subscription?.routes
+                    let assets = mode == .vpn ? LocalStorage.bundled : LocalStorage.assets
+                    try await CoreCheck.validate(target, routes: routes, settings: value, assets: assets)
+                    guard !Task.isCancelled else { return }
+                    if target == (selected ?? locations.first), routes == subscription?.routes { break }
+                }
+                guard !Task.isCancelled else { return }
+                committed = value
+                defaults?.set(try? JSONEncoder().encode(value), forKey: "routing")
+                routingCheck = ""
+                if requested { connect() }
+            } catch {
+                guard !Task.isCancelled else { return }
+                routing = committed
+                notice = "Ядро отклонило правила. Оставлена предыдущая конфигурация."
+            }
+        }
     }
 
     func setSiteRule(_ value: String, route: SiteRoute?) -> Bool {
         guard let domain = siteDomain(value),
-              !Contract.exitHosts.contains(where: { domain == $0 || domain.hasSuffix("." + $0) }) else { return false }
+              !Contract.mirrors.contains(where: { domain == $0 || domain.hasSuffix("." + $0) }) else { return false }
         var new = routing
         new.personal[domain] = route
         changeRouting(new)
@@ -385,6 +534,11 @@ final class AmeliaModel: ObservableObject {
 
     func connect(best: Bool = false, delay: Duration? = nil, userInitiated: Bool = false) {
         guard ready, !locations.isEmpty, !recoveryNeeded else { return }
+        if best && (speedBusy || pinging || checkingSites || measuring) {
+            notice = "Дождитесь завершения проверки."
+            return
+        }
+        if mode == .vpn { stopSpeed(); speedPlan = nil }
         let alreadyRequested = requested
         requested = true
         let startingProxyByRequest = (userInitiated || best) && mode == .proxy && lease == nil
@@ -414,7 +568,7 @@ final class AmeliaModel: ObservableObject {
                 await requestINCYDisconnect(id: id)
                 guard !Task.isCancelled, requestID == id else { return }
             }
-            await run(id: id, measureBest: best || (selected == nil && !alreadyRequested))
+            await run(id: id, measureBest: best)
         }
     }
 
@@ -432,6 +586,7 @@ final class AmeliaModel: ObservableObject {
     }
 
     func disconnect() {
+        defaults?.set(false, forKey: "lastConnected")
         requested = false
         proxyPermission.clear()
         requestID = UUID()
@@ -469,6 +624,11 @@ final class AmeliaModel: ObservableObject {
             stoppedCore = core
         }
         core = nil
+        activeConfiguration = nil
+        activeAssets = nil
+        connectionTest = ""
+        diagnostics = []
+        routingCheck = ""
         vpnProbe = nil
         vpn.stop()
         exit = nil
@@ -476,6 +636,9 @@ final class AmeliaModel: ObservableObject {
     }
 
     func willSleep() {
+        pingTask?.cancel()
+        stopSpeed()
+        speedPlan = nil
         sleeping = true
         guard requested else { return }
         requestID = UUID()
@@ -490,17 +653,21 @@ final class AmeliaModel: ObservableObject {
     }
 
     func shutdown() {
+        let restore = requested && reconnectAtLaunch && defaults?.bool(forKey: "lastConnected") == true
+        stopSpeed()
+        routingTask?.cancel()
         disconnect()
+        defaults?.set(restore, forKey: "lastConnected")
         pingTask?.cancel()
         refreshLoop?.cancel()
         hintsTask?.cancel()
         path.cancel()
     }
 
-    private func networkDidChange(internet: Bool, type: String, interfaces: String) {
+    private func networkDidChange(internet: Bool, type: String, interfaces: String, linkChanged: Bool) {
         let initial = !pathKnown
         let changesPhysicalPath = mode == .proxy || !requested
-        let changed = !initial && (internet != online || (changesPhysicalPath && (type != networkType || interfaces != networkInterface)))
+        let changed = !initial && (internet != online || (changesPhysicalPath && (type != networkType || interfaces != networkInterface || linkChanged)))
         pathKnown = true
         online = internet
         macOffline = !internet
@@ -508,6 +675,14 @@ final class AmeliaModel: ObservableObject {
         networkInterface = interfaces
         guard changed || initial else { return }
         if changed {
+            if !linkChanged { resetSpeed(clear: true) }
+            diagnostics = []
+            exit = nil
+            connectionTest = ""
+            diagnosticsScope = ""
+            routingCheck = ""
+            dnsFailed = false
+            lastCheck = nil
             measurements = [:]
             quarantine = [:]
             hints = nil
@@ -547,9 +722,14 @@ final class AmeliaModel: ObservableObject {
         var offlineAfter = [30, 60, 120]
         var failed: Location?
         var shouldReload = true
+        var emptyRounds = 0
         do {
             if mode == .vpn && !VPNController.included { throw AmeliaError.vpnUnavailable }
-            if measureBest, online, mode == .proxy {
+            if measureBest, online {
+                if mode == .vpn {
+                    await vpn.stopAndWait()
+                    try valid(id)
+                }
                 phase = .checking
                 detail = "Сравниваем время ответа локаций"
                 await measure(locations.filter { canChoose($0) })
@@ -558,32 +738,50 @@ final class AmeliaModel: ObservableObject {
             while true {
                 try valid(id)
                 if !online || macOffline {
-                    phase = .offline
-                    detail = "Проверим локацию, когда интернет вернётся"
+                    phase = dnsFailed ? .dnsFailure : .offline
+                    detail = dnsFailed ? "Не удалось разрешить имена DNS. Проверим сеть повторно." : "Проверим локацию, когда интернет вернётся"
                     let wait = offlineAfter.isEmpty ? 300 : offlineAfter.removeFirst()
                     try await Task.sleep(for: .seconds(wait))
                     try valid(id)
                     if online, await directInternet() {
+                        try valid(id)
                         macOffline = false
                         try await Task.sleep(for: .seconds(5))
                     }
                     continue
                 }
+                if restrictionCheck, networkType == "cellular", mode == .proxy, mayTestRestrictions(emptyRounds) {
+                    let restricted = await AmeliaService.restrictedNetwork(mirror: subscription?.mirror)
+                    try valid(id)
+                    if restricted {
+                        phase = .restricted
+                        detail = "Часть контрольных адресов недоступна. Попробуйте Wi-Fi. Повтор через пять минут."
+                        try await Task.sleep(for: .seconds(300))
+                        continue
+                    }
+                    emptyRounds = 0
+                }
                 let manual = pickedManually
                 let maySwitch = switchMode.allows(manual: manual, locked: stableManualUntil.map { $0 > Date() } == true && manual)
                 var candidates = LocationOrder.order(locations, after: failed, expired: subscription?.expired == true,
                                                      measurements: measurements, quarantine: quarantine, hints: hints,
-                                                     preferred: defaults?.string(forKey: "preferred-" + networkKey))
-                if let selected, canChoose(selected), failed == nil { candidates.removeAll { $0.id == selected.id }; candidates.insert(selected, at: 0) }
+                                                     preferred: defaults?.string(forKey: "preferred-" + networkKey), best: measureBest)
+                if let selected, canChoose(selected), failed == nil {
+                    let following = LocationOrder.order(locations, after: selected, expired: subscription?.expired == true,
+                        measurements: measurements, quarantine: quarantine, hints: hints, preferred: nil)
+                    candidates = [selected] + following
+                }
                 if !maySwitch, let selected { candidates = [selected] }
                 if !maySwitch, selected == nil { candidates = Array(candidates.prefix(1)) }
-                if failed != nil, maySwitch, mode == .proxy {
+                if failed != nil, maySwitch, mode == .proxy, !speedBusy, !checkingSites, !measuring {
                     let toCheck = candidates.filter { candidate in
                         measurements[candidate.id].map { Date().timeIntervalSince($0.at) > 900 } ?? true
                     }.prefix(4)
                     await measure(Array(toCheck), timeout: 3)
                     try valid(id)
-                    let recentFailures = Set(toCheck.filter { measurements[$0.id]?.milliseconds == nil }.map(\.id))
+                    let recentFailures = Set(toCheck.filter { target in
+                        measurements[target.id].map { $0.milliseconds == nil && (0...900).contains(Date().timeIntervalSince($0.at)) } == true
+                    }.map(\.id))
                     candidates.removeAll { recentFailures.contains($0.id) }
                 }
                 switches.removeAll { Date().timeIntervalSince($0) > 1800 }
@@ -594,11 +792,11 @@ final class AmeliaModel: ObservableObject {
                     }
                 }
                 var active: Location?
-                let from = failed
                 for location in candidates {
                     try valid(id)
                     if !online || macOffline { break }
                     if origin == nil { origin = location }
+                    let from = failed
                     let wasManual = manualLocation?.id == location.id
                     phase = failed == nil ? .starting : .switching
                     detail = from.map { "\($0.title) не ответил · пробуем \(location.title)" }
@@ -609,11 +807,13 @@ final class AmeliaModel: ObservableObject {
                         record(location, time: time)
                         persistChoice()
                         if let from, from.id != location.id, !atLimit {
+                            log("Автопереход после отказа локации · следующая доступная по очереди")
                             switches.append(Date())
                             defaults?.set(switches, forKey: "switches")
                         }
                         defaults?.set(location.id, forKey: "preferred-" + networkKey)
-                        let limited = location.reserve && exit == nil
+                        let limited = location.reserve
+                        defaults?.set(true, forKey: "lastConnected")
                         phase = limited ? .limited : .connected
                         detail = nil
                         connectedAt = Date()
@@ -630,7 +830,9 @@ final class AmeliaModel: ObservableObject {
                         try valid(id)
                         stopTransport(keepingProxy: mode == .proxy)
                         if recoveryNeeded { throw AmeliaError.proxyRecovery }
-                        if !(await directInternet()) { macOffline = true; break }
+                        let internet = await directInternet()
+                        try valid(id)
+                        if !internet { macOffline = true; break }
                         record(location, time: nil)
                         failed = location
                         log("Локация не ответила на проверку")
@@ -639,6 +841,7 @@ final class AmeliaModel: ObservableObject {
                 try valid(id)
                 if let active {
                     failed = active
+                    emptyRounds = 0
                     shouldReload = true
                     origin = active
                     reconnectAfter = [120, 300, 600]
@@ -660,12 +863,13 @@ final class AmeliaModel: ObservableObject {
                     continue
                 }
                 if macOffline { continue }
-                if shouldReload, maySwitch, mode == .proxy {
+                if maySwitch && candidates.count >= 2 { emptyRounds += 1 }
+                if shouldReload, maySwitch {
                     shouldReload = false
                     let refreshed = try await resubscribe(id: id)
                     if refreshed { failed = nil; continue }
                 }
-                selected = origin.flatMap { target in locations.first { $0.id == target.id || $0.name == target.name } }
+                selected = origin.flatMap { target in locations.first { $0.id == target.id } }
                     ?? manualLocation ?? selected
                 phase = !maySwitch && manualLocation != nil ? .manualFailed : .failed
                 if lease != nil {
@@ -702,6 +906,7 @@ final class AmeliaModel: ObservableObject {
         do {
             try await Task.detached { try SecureSubscription.save(fresh) }.value
         } catch { return false }
+        try valid(id)
         install(fresh)
         log("Загружен новый список локаций")
         return true
@@ -721,17 +926,28 @@ final class AmeliaModel: ObservableObject {
             let process = CoreProcess(port: port, probe: probe)
             core = process
             let config = try CoreConfiguration.make(location: location, port: port, probe: probe,
-                profile: subscription?.routes, settings: routing, geo: LocalStorage.geoAvailable, vpn: false)
-            try await process.start(config: config) { [weak self, weak process] in
-                guard let self, let process, core === process, phase.active, requested else { return }
-                connect(delay: .seconds(1))
+                profile: subscription?.routes, settings: committed, geo: LocalStorage.geoAvailable, vpn: false)
+            activeConfiguration = config
+            activeAssets = LocalStorage.assets
+            do {
+                try await process.start(config: config) { [weak self, weak process] in
+                    guard let self, let process, core === process, phase.active, requested else { return }
+                    coreFailure = Date()
+                    log("Ядро неожиданно остановилось. Перезапуск")
+                    connect(delay: .seconds(1))
+                }
+            } catch {
+                if !Task.isCancelled { coreFailure = Date() }
+                throw error
             }
         case .vpn:
             await vpn.stopAndWait()
             try valid(id)
             vpnProbe = probe
             let config = try CoreConfiguration.make(location: location, port: nil, probe: probe,
-                profile: subscription?.routes, settings: routing, geo: LocalStorage.geoAvailable, vpn: true)
+                profile: subscription?.routes, settings: committed, geo: LocalStorage.bundled != nil, vpn: true)
+            activeConfiguration = config
+            activeAssets = LocalStorage.bundled
             do { try await vpn.start(configuration: config) }
             catch is CancellationError { throw CancellationError() }
             catch { throw error as? AmeliaError ?? AmeliaError.vpnPermission }
@@ -740,7 +956,7 @@ final class AmeliaModel: ObservableObject {
         phase = .checking
         detail = "Проверяем интернет через «\(location.title)»"
         try await Task.sleep(for: .seconds(3))
-        _ = await AmeliaService.reachable(Contract.health, route: .proxy(probe), timeout: 2, anyResponse: false)
+        if !location.reserve { _ = await AmeliaService.reachable(Contract.health, route: .proxy(probe), timeout: 2, anyResponse: false) }
         let time = try await confirmTraffic(probe: probe, retries: retries, id: id)
         guard let time else { throw AmeliaError.verification }
         let route: HTTPRoute
@@ -797,7 +1013,9 @@ final class AmeliaModel: ObservableObject {
         for attempt in 0..<retries {
             try valid(id)
             let timeout: Double = retries == 3 && attempt == 2 ? 10 : 6
-            if let time = await AmeliaService.responseTime(route: .proxy(probe), timeout: timeout) { return time }
+            let reserve = selected?.reserve == true
+            if let time = await AmeliaService.reachable(reserve ? [Contract.fallbackHealth] : Contract.health,
+                route: .proxy(probe), timeout: timeout, anyResponse: reserve) { return time }
             if !online { return nil }
             if attempt == 0, !(await directInternet()) { return nil }
             let elapsed = started.duration(to: .now)
@@ -821,18 +1039,32 @@ final class AmeliaModel: ObservableObject {
             try valid(id)
             if let time { record(location, time: time) }
             else {
-                macOffline = !(await directInternet())
+                let internet = await directInternet()
+                try valid(id)
+                macOffline = !internet
                 if !macOffline { record(location, time: nil) }
                 return
             }
         }
     }
 
+    private func mayTestRestrictions(_ emptyRounds: Int) -> Bool {
+        let recent = measurements.values.filter { (0...900).contains(Date().timeIntervalSince($0.at)) }
+        let failed = recent.filter { $0.milliseconds == nil }.count
+        return emptyRounds >= 2 || (recent.count >= 3 && failed * 5 >= recent.count * 4)
+    }
+
     private func directInternet() async -> Bool {
         guard online else { return false }
         // The VPN routes this process too. There the path monitor is the independent signal.
         if mode == .vpn && vpn.connected { return true }
-        return await AmeliaService.reachable(Contract.directHealth, route: .direct, timeout: 4, anyResponse: true) != nil
+        let revision = speedRevision
+        let result = await AmeliaService.reachable(Contract.directHealth, route: .direct, timeout: 4, anyResponse: true) != nil
+        if result { return true }
+        let dns = await AmeliaService.resolves()
+        let byIP = await AmeliaService.reachable(["https://1.1.1.1/cdn-cgi/trace"], route: .direct, timeout: 4, anyResponse: true) != nil
+        if revision == speedRevision && !Task.isCancelled { dnsFailed = online && !dns && byIP }
+        return dns && byIP
     }
 
     private func record(_ location: Location, time: Int?) {
@@ -842,7 +1074,12 @@ final class AmeliaModel: ObservableObject {
 
     func pingAll() {
         if pinging { pingTask?.cancel(); return }
-        guard ready, !locations.isEmpty else { return }
+        guard ready, !locations.isEmpty, !speedBusy, !checkingSites, !measuring else { return }
+        guard !(mode == .vpn && requested) else {
+            notice = "Для независимого сравнения пинга отключите системный VPN."
+            return
+        }
+        guard !macOffline, online else { notice = "На Mac нет интернета."; return }
         pinging = true
         pingTask = Task { [weak self] in
             guard let self else { return }
@@ -852,8 +1089,12 @@ final class AmeliaModel: ObservableObject {
     }
 
     private func measure(_ values: [Location], timeout: Double = 5) async {
+        guard !speedBusy, !measuring, online, !macOffline, !values.isEmpty else { return }
+        let revision = speedRevision
+        measuring = true
+        defer { measuring = false }
         for start in stride(from: 0, to: values.count, by: 6) {
-            if Task.isCancelled { return }
+            if Task.isCancelled || speedRevision != revision || !online { return }
             let group = values[start..<min(start + 6, values.count)]
             await withTaskGroup(of: (Location, Int?).self) { tasks in
                 for location in group {
@@ -862,7 +1103,14 @@ final class AmeliaModel: ObservableObject {
                         return (location, time)
                     }
                 }
-                for await (location, time) in tasks where !Task.isCancelled { record(location, time: time) }
+                var misses = [Location]()
+                for await (location, time) in tasks {
+                    guard !Task.isCancelled, revision == speedRevision, online else { tasks.cancelAll(); return }
+                    if let time { record(location, time: time) } else { misses.append(location) }
+                }
+                if !misses.isEmpty, await directInternet(), revision == speedRevision, !Task.isCancelled {
+                    for location in misses { record(location, time: nil) }
+                }
             }
         }
     }
@@ -875,6 +1123,6 @@ final class AmeliaModel: ObservableObject {
         let process = CoreProcess(port: nil, probe: port)
         defer { process.stop() }
         guard (try? await process.start(config: config)) != nil else { return nil }
-        return await AmeliaService.reachable(Contract.health, route: .proxy(port), timeout: timeout, anyResponse: false)
+        return await AmeliaService.reachable(location.reserve ? [Contract.fallbackHealth] : Contract.health, route: .proxy(port), timeout: timeout, anyResponse: location.reserve)
     }
 }

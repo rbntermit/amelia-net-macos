@@ -7,6 +7,12 @@ struct HomePage: View {
 
     var body: some View {
         VStack(spacing: 17) {
+            if let news = model.subscription?.announcement, !news.isEmpty, model.hiddenNews != SpeedLink.digest(news) {
+                HStack(alignment: .top) {
+                    Text(verbatim: news).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Скрыть") { model.hideAnnouncement(news) }
+                }.modifier(GlassPanel())
+            }
             if compact {
                 VStack(spacing: 13) { hero; locationPanel }
             } else {
@@ -15,6 +21,7 @@ struct HomePage: View {
                     locationPanel.frame(maxWidth: .infinity)
                 }
             }
+            if model.speedBusy { SpeedResults(model: model, compact: true) }
             if model.macOffline && model.phase == .off {
                 Label("На Mac нет интернета", systemImage: "wifi.slash")
                     .foregroundStyle(Brand.amber).modifier(GlassPanel())
@@ -68,10 +75,10 @@ struct HomePage: View {
                     Text("Локация").font(.system(size: 12, weight: .medium)).foregroundStyle(Brand.muted)
                     HStack(spacing: 9) {
                         Text(model.selected?.flag ?? "🌐").font(.system(size: 24)).accessibilityHidden(true)
-                        Text(model.selected?.title ?? "Автовыбор")
+                        Text(model.selected.map(model.displayName) ?? "Автовыбор")
                             .font(.system(size: 18, weight: .semibold)).lineLimit(1)
                         Spacer(minLength: 3)
-                        PingLabel(value: model.requested ? model.selected.flatMap { model.measurements[$0.id] } : nil)
+                        PingLabel(value: model.selected.flatMap { model.measurements[$0.id] })
                         Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(Brand.sky)
                     }
                     SecondaryText(model.selected?.kind.rawValue ?? "Amelia подберёт доступную локацию")
@@ -96,11 +103,11 @@ struct HomePage: View {
             if model.requested, let manual = model.manualLocation, manual.id != model.selected?.id {
                 Button("Вернуться на \(manual.title)") { model.choose(manual, back: true) }.buttonStyle(.link)
             }
-            if model.selected?.reserve == true {
+            if model.selected?.reserve == true, model.subscription?.expired != true {
                 HStack {
                     SecondaryText("Резервная локация для Telegram")
                     Spacer()
-                    Button("Перейти на обычную", action: model.leaveReserve).buttonStyle(.link)
+                    Button("Вернуться на обычную", action: model.leaveReserve).buttonStyle(.link)
                 }.modifier(GlassPanel(padding: 11, tone: Brand.amber.opacity(0.08)))
             }
             Button(action: model.telegramProxy) {
@@ -162,7 +169,7 @@ struct HomePage: View {
 struct PingLabel: View {
     let value: Measurement?
     var body: some View {
-        if let value {
+        if let value, (0...900).contains(Date().timeIntervalSince(value.at)) {
             if let milliseconds = value.milliseconds {
                 Text("\(milliseconds) мс").foregroundStyle(milliseconds < 350 ? Brand.mint : Brand.amber)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
@@ -186,7 +193,13 @@ struct LocationsPage: View {
                 Button(action: model.pingAll) {
                     Label(model.pinging ? "Остановить проверку" : "Проверить пинг", systemImage: model.pinging ? "stop.fill" : "bolt.fill")
                 }
-                .buttonStyle(AccentButton()).disabled(model.locations.isEmpty)
+                .buttonStyle(AccentButton()).disabled(model.locations.isEmpty || model.speedBusy || model.checkingSites)
+                Button("Скорость всех") { model.prepareSpeed(.compare, candidates: filtered) }
+                    .disabled(model.speedBusy || filtered.isEmpty)
+            }
+            HStack {
+                Button("Авто") { model.automatic(); model.screen = .home }
+                    .disabled(model.locations.isEmpty).help("Сбросить ручной выбор и следовать порядку подписки")
                 Button { Task { await model.refresh() } } label: { Label("Обновить локации", systemImage: "arrow.clockwise") }
                     .disabled(model.loading || model.subscription?.key == nil)
                 Spacer()
@@ -207,6 +220,7 @@ struct LocationsPage: View {
                     Text(time, style: .relative)
                 }.font(.caption).foregroundStyle(Brand.muted)
             }
+            SpeedResults(model: model, compact: false)
             if filtered.isEmpty { SecondaryText(model.locations.isEmpty ? "Импортируйте подписку, чтобы увидеть локации." : "Локации не найдены.") }
             LazyVStack(spacing: 7) {
                 ForEach(filtered) { location in
@@ -225,7 +239,8 @@ struct LocationsPage: View {
                     .font(.system(size: 17)).foregroundStyle(current ? Brand.sky : Brand.muted)
                 Text(location.flag).font(.system(size: 21)).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(location.title).font(.system(size: 15, weight: current ? .semibold : .medium))
+                    Text(model.displayName(location)).font(.system(size: 15, weight: current ? .semibold : .medium))
+                    SpeedRow(model: model, location: location)
                     SecondaryText(location.kind.rawValue + (blocked ? " · Ограничения у провайдера" : ""))
                 }
                 Spacer()
@@ -236,6 +251,10 @@ struct LocationsPage: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(GlassButton(tint: current ? Brand.sky.opacity(0.19) : Brand.glass))
+        .contextMenu {
+            Button("Проверить скорость…") { model.prepareSpeed(.single, candidates: [location]) }
+                .disabled(model.speedBusy || location.reserve)
+        }
         .accessibilityAddTraits(current ? .isSelected : [])
     }
 }

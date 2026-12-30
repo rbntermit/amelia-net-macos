@@ -2,8 +2,9 @@ import CryptoKit
 import Foundation
 
 enum Contract {
-    static let version = "0.1.2"
-    static let xray = "26.11.9"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.5"
+    static let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 6
+    static let xray = "26.12.22"
     static let mirrors = [
         "msk1.ameliajustamelia.com", "msk2.ameliajustamelia.com", "spb1.ameliajustamelia.com",
         "sub.ameliajustamelia.com", "sub.ameliajustamelia.net"
@@ -32,7 +33,7 @@ enum AmeliaError: Error, LocalizedError, Equatable {
         switch self {
         case .invalidKey: "Введите ключ, ссылку подписки или ссылку amelia://key/…"
         case .unknownKey: "Зеркала не нашли этот ключ. Проверьте его или уточните срок подписки."
-        case .invalidProfiles: "Поддерживаемые профили VLESS и Hysteria2 в подписке не найдены."
+        case .invalidProfiles: "Поддерживаемые профили VLESS, SOCKS и Hysteria2 в подписке не найдены."
         case .subscription: "Не удалось получить подписку с зеркал Amelia."
         case .keychain: "Связка ключей macOS недоступна. Разблокируйте её и повторите."
         case .missingCore: "В сборке отсутствует ядро Amelia."
@@ -69,6 +70,8 @@ func safeLabel(_ text: String, limit: Int = 100) -> String {
 
 func parseKey(_ input: String) -> String? {
     var key = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    if key.utf8.count <= 128, let content = base64Text(key)?.trimmingCharacters(in: .whitespacesAndNewlines),
+       content.contains("://") || content.hasPrefix("{") || content.hasPrefix("[") { return nil }
     if let url = URLComponents(string: key), let scheme = url.scheme?.lowercased() {
         let path = url.percentEncodedPath.split(separator: "/")
         if scheme == "amelia", url.host?.lowercased() == "key", path.count == 1 {
@@ -84,6 +87,7 @@ func parseKey(_ input: String) -> String? {
 enum ProfileKind: String, Codable, Sendable {
     case reality = "VLESS / REALITY"
     case vless = "VLESS"
+    case socks = "SOCKS5"
     case hysteria = "Hysteria2"
 }
 
@@ -152,6 +156,9 @@ struct Subscription: Codable, Sendable {
     let interval: TimeInterval
     let mirror: String?
     let locations: [Location]
+    var used: Int64? = nil
+    var quota: Int64? = nil
+    var announcement: String? = nil
     var routes: RouteProfile?
     var expired: Bool { expires.map { $0 <= Date() } ?? false }
 
@@ -160,13 +167,43 @@ struct Subscription: Codable, Sendable {
             throw AmeliaError.invalidProfiles
         }
         var body = input.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
-        if !body.contains("://") { body = base64Text(body) ?? "" }
-        var ids = Set<String>()
-        let locations = body.split(whereSeparator: \.isNewline).prefix(600)
-            .compactMap { parseProfile(String($0).trimmingCharacters(in: .whitespaces)) }
-            .filter { ids.insert($0.id).inserted }.prefix(300)
+        if !body.contains("://"), !body.hasPrefix("{"), !body.hasPrefix("[") {
+            body = base64Text(body)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        let rows: [Location]
+        if body.hasPrefix("{") || body.hasPrefix("[") {
+            guard let json = try? JSONSerialization.jsonObject(with: Data(body.utf8)) else { throw AmeliaError.invalidProfiles }
+            let objects = json as? [ProfileConfig.Object] ?? (json as? ProfileConfig.Object).map { [$0] } ?? []
+            rows = try objects.map(ProfileConfig.parse)
+        } else {
+            rows = body.split(whereSeparator: \.isNewline).prefix(600)
+                .compactMap { parseProfile(String($0).trimmingCharacters(in: .whitespaces)) }
+        }
+        var seen = Set<Data>()
+        let counts = Dictionary(grouping: rows, by: \.id).mapValues { Set($0.map(\.outbound)).count }
+        let locations = rows.compactMap { row -> Location? in
+            let identity = Data(row.id.utf8) + row.outbound
+            guard seen.insert(identity).inserted else { return nil }
+            if counts[row.id] == 1 { return row }
+            let id = SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()
+            return Location(id: id, name: row.name, host: row.host, port: row.port, kind: row.kind, outbound: row.outbound)
+        }.prefix(300)
         guard !locations.isEmpty else { throw AmeliaError.invalidProfiles }
         let info = response?.value(forHTTPHeaderField: "Subscription-Userinfo") ?? ""
+        func counter(_ name: String) -> Int64? {
+            for field in info.split(separator: ";") {
+                let parts = field.split(separator: "=", maxSplits: 1)
+                if parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces).lowercased() == name,
+                   let n = Int64(parts[1].trimmingCharacters(in: .whitespaces)), n >= 0 { return n }
+            }
+            return nil
+        }
+        let upload = counter("upload"), download = counter("download")
+        let bytes = (upload ?? 0).addingReportingOverflow(download ?? 0)
+        let used = bytes.overflow || (upload == nil && download == nil) ? nil : bytes.partialValue
+        let news = response?.value(forHTTPHeaderField: "announce").flatMap { raw in
+            raw.lowercased().hasPrefix("base64:") ? base64Text(String(raw.dropFirst(7))) : raw
+        }
         let expiry = info.split(separator: ";").compactMap { field -> Double? in
             let pair = field.split(separator: "=", maxSplits: 1)
             guard pair.count == 2, pair[0].trimmingCharacters(in: .whitespaces).lowercased() == "expire",
@@ -181,21 +218,23 @@ struct Subscription: Codable, Sendable {
         let hours = Int(response?.value(forHTTPHeaderField: "Profile-Update-Interval") ?? "") ?? 12
         return Self(key: key, title: title, expires: expiry.map(Date.init(timeIntervalSince1970:)),
                     fetched: Date(), interval: Double(max(1, min(hours, 168))) * 3600, mirror: mirror,
-                    locations: Array(locations), routes: RouteProfile.parse(response?.value(forHTTPHeaderField: "routing")))
+                    locations: Array(locations), used: used, quota: counter("total"),
+                    announcement: news.map { safeLabel($0, limit: 500) }, routes: RouteProfile.parse(response?.value(forHTTPHeaderField: "routing")))
     }
 }
 
 func parseProfile(_ line: String) -> Location? {
     guard line.utf8.count <= 8192, let uri = URLComponents(string: line),
-          let scheme = uri.scheme?.lowercased(), ["vless", "hysteria2", "hy2"].contains(scheme),
+          let scheme = uri.scheme?.lowercased(), ["vless", "hysteria2", "hy2", "socks", "socks5"].contains(scheme),
           let rawHost = uri.host, !rawHost.isEmpty, let port = uri.port, (1...65535).contains(port),
-          let user = uri.user, !user.isEmpty else { return nil }
+          uri.user?.isEmpty == false || scheme.hasPrefix("socks") else { return nil }
+    let user = uri.user ?? ""
     let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
     let secret = uri.password.map { user + ":" + $0 } ?? user
     let query = Dictionary((uri.queryItems ?? []).compactMap { item in
         item.value.map { (item.name.lowercased(), $0) }
     }, uniquingKeysWith: { _, last in last })
-    let security = query["security"] ?? (scheme == "vless" ? "none" : "tls")
+    let security = query["security"] ?? (scheme == "vless" || scheme.hasPrefix("socks") ? "none" : "tls")
     let sni = query["sni"] ?? host
     let fp = query["fp"] ?? "chrome"
     var stream: [String: Any] = ["security": security]
@@ -210,7 +249,18 @@ func parseProfile(_ line: String) -> Location? {
     }
     let kind: ProfileKind
     let settings: [String: Any]
-    if scheme == "vless" {
+    if scheme.hasPrefix("socks") {
+        guard security == "none" || security == "tls" else { return nil }
+        kind = .socks
+        var fields: [String: Any] = ["address": host, "port": port]
+        if !user.isEmpty {
+            let pair = (uri.password == nil ? base64Text(user) ?? "" : secret).split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2 else { return nil }
+            fields["user"] = String(pair[0])
+            fields["pass"] = String(pair[1])
+        }
+        settings = fields
+    } else if scheme == "vless" {
         if security == "reality" {
             guard let publicKey = query["pbk"], !publicKey.isEmpty else { return nil }
             var reality = ["serverName": sni, "fingerprint": fp, "password": publicKey,
@@ -251,7 +301,9 @@ func parseProfile(_ line: String) -> Location? {
         }
         kind = security == "reality" ? .reality : .vless
         let credentials = ["id": secret, "encryption": query["encryption"] ?? "none", "flow": query["flow"] ?? ""]
-        settings = ["vnext": [["address": host, "port": port, "users": [credentials]] as [String: Any]]]
+        var flat: [String: Any] = ["address": host, "port": port]
+        for (key, value) in credentials { flat[key] = value }
+        settings = flat
     } else {
         guard security == "tls" else { return nil }
         stream["network"] = "hysteria"
@@ -268,7 +320,7 @@ func parseProfile(_ line: String) -> Location? {
         kind = .hysteria
         settings = ["version": 2, "address": host, "port": port]
     }
-    let object: [String: Any] = ["tag": "amelia", "protocol": scheme == "vless" ? "vless" : "hysteria",
+    let object: [String: Any] = ["tag": "amelia", "protocol": kind == .socks ? "socks" : (scheme == "vless" ? "vless" : "hysteria"),
                                  "settings": settings, "streamSettings": stream]
     guard let outbound = try? JSONSerialization.data(withJSONObject: object, options: .sortedKeys) else { return nil }
     let name = safeLabel(uri.fragment ?? "")
