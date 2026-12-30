@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       apple_silicon_runner:
-        description: Apple Silicon runner
+        description: Build runner
         type: choice
-        options: [macos-26, macos-15]
+        options: [macos-26, macos-15, macos-15-intel]
         default: macos-26
       publish_preview:
         description: Publish a verified preview
@@ -35,6 +35,16 @@ jobs:
         run: AMELIA_CHECK_VPN=1 bash Scripts/build-macos.sh
       - name: Check profiles, routing and native loopback session
         run: bash Scripts/test-macos.sh
+      - name: Render local UI fixtures
+        run: |
+          mkdir -p dist/screenshots
+          "$PWD/dist/Amelia.Net.app/Contents/MacOS/AmeliaNet" --capture-fixtures "$PWD/dist/screenshots"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: macos-ui-fixtures
+          path: dist/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 7
       - name: Package DMG
         run: bash Scripts/package-dmg.sh
       - uses: actions/upload-artifact@v6
@@ -47,7 +57,7 @@ jobs:
 
   intel:
     needs: build
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.apple_silicon_runner == 'macos-15-intel' && 'macos-26' || 'macos-15-intel' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
@@ -55,7 +65,7 @@ jobs:
         with:
           name: AmeliaNet-macOS-universal
           path: dist
-      - name: Mount DMG and test the Intel executable
+      - name: Mount DMG and test the other architecture
         run: |
           set -euo pipefail
           cd dist
