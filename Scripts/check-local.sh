@@ -25,7 +25,7 @@ for arch in arm64 x86_64; do
     slice=".build/macos/$arch"
     lipo "$slice/com.ameliajustamelia.macos.tunnel" -verify_arch "$arch"
     lipo "$slice/AmeliaCore.a" -verify_arch "$arch"
-    go version -m "$slice/amelia-core" | grep -F 'cb0b20ee851d'
+    go version -m "$slice/amelia-core" | grep -F 'b1ed35bdafa1'
 done
 mkdir -p dist/screenshots
 dist/Amelia.Net.app/Contents/MacOS/AmeliaNet --capture-fixtures "$PWD/dist/screenshots"

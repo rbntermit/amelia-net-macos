@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 
-	routes "github.com/xtls/xray-core/app/router/session"
+	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
@@ -40,15 +40,15 @@ func explain(config []byte, output io.Writer) int {
 	defer engine.Close()
 	dst := xnet.TCPDestination(xnet.DomainAddress(host), 443)
 	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{Tag: ingress})
-	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{Target: dst, OriginalTarget: dst}})
-	route, err := engine.Router.PickRoute(routes.AsRoutingContext(ctx))
+	ctx = session.ContextWithOutbound(ctx, &session.Outbound{Target: dst, OriginalTarget: dst})
+	route, err := engine.Router.PickRoute(router.ContextFromSession(ctx))
 	if err != nil && !errors.Is(err, common.ErrNoClue) {
 		return 67
 	}
 	rows, _ := doc["outbounds"].([]any)
 	for _, row := range rows {
 		ob, _ := row.(map[string]any)
-		if route != nil && ob["tag"] != route.GetOutboundTag() {
+		if route != nil && ob["tag"] != route.OutboundTag {
 			continue
 		}
 		switch ob["protocol"] {

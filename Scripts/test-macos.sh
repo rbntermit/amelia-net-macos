@@ -6,7 +6,11 @@ app="${AMELIA_APP:-$PWD/dist/Amelia.Net.app}"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 
+echo "Testing on $(uname -m), macOS $(sw_vers -productVersion)"
 if [[ -z "${AMELIA_APP:-}" ]]; then
+    for arch in arm64 x86_64; do
+        go version -m ".build/macos/$arch/amelia-core" | grep -F 'b1ed35bdafa1'
+    done
     (cd Core && go test -mod=readonly -count=1 -timeout 60s .)
 fi
 
@@ -32,3 +36,9 @@ xcrun swiftc -swift-version 5 -parse-as-library Sources/Shared/*.swift Tests/Mac
 xcrun swiftc -swift-version 5 -parse-as-library -D AMELIA_MODEL_CHECKS \
     Sources/Shared/*.swift Sources/App/*.swift Tests/ModelChecks.swift -o "$work/model-checks"
 "$work/model-checks"
+
+if [[ -n "${AMELIA_APP:-}" ]]; then
+    mkdir -p "$work/ui"
+    "$app/Contents/MacOS/AmeliaNet" --capture-fixtures "$work/ui"
+    [[ -n "$(find "$work/ui" -name '*.png' -size +0c -print -quit)" ]]
+fi

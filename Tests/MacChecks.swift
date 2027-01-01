@@ -87,9 +87,10 @@ struct MacChecks {
             process.0.waitUntilExit()
             expect(process.0.terminationStatus == 0, "native engine accepts generated \(location.kind.rawValue) config")
         }
+        try routeChecks(engine, bundle: bundle, location: first)
         try await loopback(engine, bundle: bundle)
         try await checkHTTPSProxy()
-        print("PASS subscription, routing, redaction, REALITY/XHTTP, Hysteria2, HTTP proxy, HTTPS CONNECT and EOF")
+        print("PASS subscription, routing, redaction, REALITY/XHTTP, Hysteria2, DNS, personal rules, HTTP proxy, HTTPS CONNECT, ping, EOF and reconnect")
     }
 
     static func speedChecks() throws {
@@ -192,8 +193,33 @@ struct MacChecks {
         process.environment = ["XRAY_LOCATION_ASSET": bundle.appendingPathComponent("Contents/Resources/geo").path]
         try process.run()
         try input.fileHandleForWriting.write(contentsOf: config + Data([10]))
-        if command == "check" { try input.fileHandleForWriting.close() }
+        if command == "check" || command == "route" { try input.fileHandleForWriting.close() }
         return (process, input, output)
+    }
+
+    static func routeChecks(_ engine: URL, bundle: URL, location: Location) throws {
+        let settings = RoutingSettings(mode: .recommended, personal: [
+            "example.invalid": .direct, "inside.example.invalid": .tunneled
+        ])
+        let profile = RouteProfile(directIP: ["192.0.2.0/24"])
+        let hosts = ["dns.test.invalid": "192.0.2.10", "remote.test.invalid": "203.0.113.9",
+                     "sub.example.invalid": "203.0.113.10", "deep.inside.example.invalid": "203.0.113.11"]
+        for vpn in [false, true] {
+            let config = try CoreConfiguration.make(location: location, port: nil, probe: 2000,
+                profile: profile, settings: settings, geo: false, vpn: vpn)
+            var doc = try JSONSerialization.jsonObject(with: config) as! [String: Any]
+            doc["dns"] = ["hosts": hosts, "servers": ["127.0.0.1"]] as [String: Any]
+            doc["ingress"] = vpn ? "packet" : "web"
+            for (host, want) in [("sub.example.invalid", "direct"), ("deep.inside.example.invalid", "proxy"),
+                                 ("dns.test.invalid", "direct"), ("remote.test.invalid", "proxy")] {
+                doc["site"] = host
+                let (process, _, output) = try launch(engine, bundle: bundle, command: "route",
+                    config: JSONSerialization.data(withJSONObject: doc))
+                process.waitUntilExit()
+                let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                expect(process.terminationStatus == 0 && result == want, "route \(host) → \(want), got \(result)")
+            }
+        }
     }
 
     static func loopback(_ engine: URL, bundle: URL) async throws {
@@ -202,8 +228,10 @@ struct MacChecks {
         defer { listener.cancel() }
         listener.newConnectionHandler = { connection in
             connection.start(queue: queue)
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
-                let response = Data("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 7\r\n\r\nfixture".utf8)
+            connection.receive(minimumIncompleteLength: 10, maximumLength: 4096) { data, _, _, _ in
+                let ping = String(decoding: data ?? Data(), as: UTF8.self).contains("/ping ")
+                let response = ping ? Data("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".utf8)
+                    : Data("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 7\r\n\r\nfixture".utf8)
                 connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
             }
         }
@@ -217,20 +245,28 @@ struct MacChecks {
             "inbounds": [["listen": "127.0.0.1", "port": proxy, "protocol": "http"]],
             "outbounds": [["protocol": "freedom", "settings": ["redirect": "127.0.0.1:\(origin)"]]]
         ]
-        let (process, stdin, stdout) = try launch(engine, bundle: bundle, command: "session",
-                                                  config: JSONSerialization.data(withJSONObject: config))
-        defer { if process.isRunning { process.terminate() } }
-        let byte = try stdout.fileHandleForReading.read(upToCount: 1)
-        expect(byte == Data([1]), "core signals listener readiness")
-        let url = URL(string: "http://fixture.example.invalid/")!
-        let (body, response) = try await AmeliaService.request(url, route: .proxy(proxy), timeout: 5)
-        expect(body == Data("fixture".utf8), "request passed through Xray (HTTP \(response.statusCode))")
-        try stdin.fileHandleForWriting.close()
-        for _ in 0..<40 {
-            if !process.isRunning { break }
-            try await Task.sleep(for: .milliseconds(50))
+        let invalid = await AmeliaService.reachable([local.absoluteString], route: .direct, timeout: 5, anyResponse: false)
+        expect(invalid == nil, "HTTP 200 is not a 204 ping")
+        // Bind the same port again to verify shutdown and reconnection.
+        for _ in 0..<2 {
+            let (process, stdin, stdout) = try launch(engine, bundle: bundle, command: "session",
+                                                      config: JSONSerialization.data(withJSONObject: config))
+            defer { if process.isRunning { process.terminate() } }
+            let byte = try stdout.fileHandleForReading.read(upToCount: 1)
+            expect(byte == Data([1]), "core signals listener readiness")
+            let url = URL(string: "http://fixture.example.invalid/")!
+            let (body, response) = try await AmeliaService.request(url, route: .proxy(proxy), timeout: 5)
+            expect(body == Data("fixture".utf8), "request passed through Xray (HTTP \(response.statusCode))")
+            let ping = await AmeliaService.reachable(["http://fixture.example.invalid/ping"],
+                route: .proxy(proxy), timeout: 5, anyResponse: false)
+            expect((ping ?? 0) > 0, "HTTP 204 ping via core")
+            try stdin.fileHandleForWriting.close()
+            for _ in 0..<40 {
+                if !process.isRunning { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            expect(!process.isRunning && process.terminationStatus == 0, "core exits when stdin closes")
         }
-        expect(!process.isRunning, "core exits when stdin closes")
     }
 
     static func checkHTTPSProxy() async throws {

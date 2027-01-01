@@ -2,9 +2,9 @@ import CryptoKit
 import Foundation
 
 enum Contract {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.5"
-    static let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 6
-    static let xray = "26.12.22"
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.6"
+    static let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 7
+    static let xray = "26.12.31"
     static let mirrors = [
         "msk1.ameliajustamelia.com", "msk2.ameliajustamelia.com", "spb1.ameliajustamelia.com",
         "sub.ameliajustamelia.com", "sub.ameliajustamelia.net"
