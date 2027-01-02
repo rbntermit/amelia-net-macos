@@ -12,8 +12,12 @@ enum ProfileRole: String, Sendable {
         case "188.120.243.206": return "msk2"
         case "170.168.151.63": return "spb1"
         default:
-            if host.contains(":"), let ip = IPv6Address(host), ip == IPv6Address("2a0a:2b41:7:8f88::") {
-                return "spb1"
+            if host.contains(":"), let ip = IPv6Address(host) {
+                if ip == IPv6Address("2a0a:2b41:7:8f88::") { return "spb1" }
+                // IPv4-mapped IPv6 addresses have the prefix ::ffff:0:0/96.
+                if ip.rawValue.prefix(12).elementsEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]) {
+                    return node(ip.rawValue.suffix(4).map { String($0) }.joined(separator: "."))
+                }
             }
             for suffix in [".ameliajustamelia.com", ".ameliajustamelia.net"] where host.hasSuffix(suffix) {
                 return String(host.dropLast(suffix.count))
@@ -62,8 +66,8 @@ enum ProfileRole: String, Sendable {
         let words = decoded.split { !$0.isLetter && !$0.isNumber }.map(String.init)
         let label = " " + words.joined(separator: " ") + " "
         if label.contains(" только telegram ") || label.contains(" telegram only ") { return .telegram }
-        if let city = words.first, ["москва", "moscow"].contains(city),
-           words.count == 1 || (words.count == 2 && words[1].allSatisfy(\.isNumber)) { return .moscow }
+        if words.joined(separator: " ").range(of: #"^(москва|moscow)( ?[0-9]+)?$"#,
+                                             options: .regularExpression) != nil { return .moscow }
         return .ordinary
     }
 

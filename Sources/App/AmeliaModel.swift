@@ -108,7 +108,11 @@ final class AmeliaModel: ObservableObject {
     var pickedManually: Bool { selected?.id != nil && selected?.id == manualLocation?.id }
     var locations: [Location] { subscription?.locations ?? [] }
     var needsManualChoice: Bool { subscription != nil && !locations.contains(where: \.automatic) }
-    var validationTarget: Location? { selected ?? locations.first(where: \.automatic) }
+    var validationTarget: Location? { selected ?? subscription?.validationSample }
+    private var maySwitchLocation: Bool {
+        let locked = stableManualUntil.map { $0 > Date() } == true
+        return switchMode.allows(manual: pickedManually, locked: locked && pickedManually)
+    }
 
     private let path = NWPathMonitor()
     let defaults: UserDefaults?
@@ -144,6 +148,8 @@ final class AmeliaModel: ObservableObject {
     var speedTask: Task<Void, Never>?
     var speedWorker: SpeedWorker?
     #if AMELIA_MODEL_CHECKS
+    var startFixture: (@MainActor (Location, Bool) -> Void)?
+    var measureFixture: (@MainActor ([Location]) -> Void)?
     var sampleFixture: (@MainActor (Location, SpeedMode) async -> SpeedValue?)?
     #endif
     @Published var speedRevision = UUID()
@@ -468,10 +474,9 @@ final class AmeliaModel: ObservableObject {
 
     private func requireManualChoice() {
         disconnect()
-        if !recoveryNeeded {
-            detail = AmeliaError.noAutomaticLocation.localizedDescription
-            notice = detail
-        }
+        guard !recoveryNeeded else { return }
+        notice = needsManualChoice ? AmeliaError.noAutomaticLocation.localizedDescription :
+            "Автопереход выключен. Выберите локацию вручную или нажмите «Подключить» ещё раз."
     }
 
     func automatic() {
@@ -569,6 +574,10 @@ final class AmeliaModel: ObservableObject {
             selected = nil
             persistChoice()
         } else if selected?.automatic == false && manual == nil {
+            if pickedManually && !maySwitchLocation {
+                requireManualChoice()
+                return
+            }
             selected = nil
             persistChoice()
         }
@@ -808,8 +817,7 @@ final class AmeliaModel: ObservableObject {
                     }
                     emptyRounds = 0
                 }
-                let manual = pickedManually
-                let maySwitch = switchMode.allows(manual: manual, locked: stableManualUntil.map { $0 > Date() } == true && manual)
+                let maySwitch = maySwitchLocation
                 let explicitAttempt = pending
                 pending = nil
                 var candidates = connectionCandidates(after: failed, best: measureBest, maySwitch: maySwitch,
@@ -898,8 +906,7 @@ final class AmeliaModel: ObservableObject {
                     if recoveryNeeded { throw AmeliaError.proxyRecovery }
                     if macOffline { continue }
                     failed = active
-                    if switchMode.allows(manual: manualLocation?.id == active.id,
-                                         locked: stableManualUntil.map { $0 > Date() } == true && manualLocation?.id == active.id) {
+                    if maySwitchLocation {
                         quarantine[active.id] = Date().addingTimeInterval(1800)
                     }
                     if mode == .proxy, lastHintsAt.map({ Date().timeIntervalSince($0) >= 120 }) != false {
@@ -909,6 +916,10 @@ final class AmeliaModel: ObservableObject {
                     continue
                 }
                 if macOffline { continue }
+                if !maySwitch && selected?.automatic == false {
+                    requireManualChoice()
+                    return
+                }
                 if maySwitch && candidates.count >= 2 { emptyRounds += 1 }
                 if shouldReload, maySwitch {
                     shouldReload = false
@@ -966,6 +977,12 @@ final class AmeliaModel: ObservableObject {
         try valid(id)
         guard locations.contains(location), location.automatic || (manual && manualLocation == location && selected == location)
         else { throw AmeliaError.noAutomaticLocation }
+        #if AMELIA_MODEL_CHECKS
+        if let startFixture {
+            startFixture(location, manual)
+            throw CancellationError()
+        }
+        #endif
         var probe = try unusedLoopbackPort()
         switch mode {
         case .proxy:
@@ -1138,6 +1155,9 @@ final class AmeliaModel: ObservableObject {
 
     private func measure(_ values: [Location], timeout: Double = 5) async {
         guard !speedBusy, !measuring, online, !macOffline, !values.isEmpty else { return }
+        #if AMELIA_MODEL_CHECKS
+        if let measureFixture { measureFixture(values); return }
+        #endif
         let revision = speedRevision
         measuring = true
         defer { measuring = false }

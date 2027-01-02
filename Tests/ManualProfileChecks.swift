@@ -93,7 +93,7 @@ enum ManualProfileChecks {
             precondition(role("msk1." + suffix, 8452) == .ordinary)
             for p in [2087, 2088] { precondition(role("msk1." + suffix, p, "Запасной 🇸🇪 · шифрование") == .ordinary) }
             let alias = "old." + suffix
-            for name in ["🇷🇺  МосКва   1", " MOSCOW 🇷🇺", "Москва", "Moscow%201"] {
+            for name in ["🇷🇺  МосКва   1", " MOSCOW 🇷🇺", "Москва", "Moscow%201", "Москва1"] {
                 precondition(role(alias, 443, name) == .moscow)
             }
             for name in ["Резервный 🇸🇪 · ТОЛЬКО    telegram", "Telegram  ONLY", "только%20Telegram"] {
@@ -104,6 +104,11 @@ enum ManualProfileChecks {
             }
         }
         precondition(role("79.137.192.178", 2064) == .moscow)
+        precondition(role("[::ffff:79.137.192.178]", 2072) == .telegram)
+        precondition(role("msk1.ameliajustamelia.com", 2064, "Telegram only") == .moscow)
+        precondition(role("msk1.ameliajustamelia.net", 2072, "Москва") == .telegram)
+        precondition(parseProfile(link("msk1.ameliajustamelia.net", 2079, "Вход Москва 🇷🇺 · Швеция"))?.country == "SE")
+        precondition(parseProfile(link("msk1.ameliajustamelia.net", 2071, "Швеция"))?.country == "RU")
         precondition(role("188.120.243.206", 8461) == .telegram)
         precondition(role("170.168.151.63", 8473) == .telegram)
         precondition(role("[2a0a:2b41:7:8f88:0:0:0:0]", 8473) == .telegram)
@@ -124,6 +129,42 @@ enum ManualProfileChecks {
         let plain = parseProfile(link("other.invalid", 2064, "Exit"))!.outbound
         precondition(!ProfileRole.allowsTunnel(config: plain, role: "moscow", manual: false))
         precondition(ProfileRole.allowsTunnel(config: plain, role: "ordinary", manual: false))
+    }
+
+    // Let the actual connection task select and validate the endpoint. Intercept
+    // at the transport boundary so no process, sockets or permissions are needed.
+    static func startChecks() async throws {
+        let model = AmeliaModel(preview: true)
+        let host = "msk1.ameliajustamelia.net"
+        let links = [link(host, 2072, "A"), link(host, 2071, "B"), link(host, 2088, "C")]
+        let sub = try Subscription.parse(data: Data(links.joined(separator: "\n").utf8), key: "fixture")
+        model.install(sub)
+        model.ready = true
+        var starts = [(Int, Bool)]()
+        var measured = [Int]()
+        model.startFixture = { starts.append(($0.port, $1)) }
+        model.measureFixture = { measured = $0.map(\.port) }
+        for row in sub.locations.suffix(2) {
+            model.hints = OperatorHints(asn: nil, bad: nil, good: [
+                OperatorHints.Endpoint(host: row.host, port: row.port, ok: Int.max)
+            ], allowlist: true)
+            model.selected = row
+            model.manualLocation = nil
+            model.toggle()
+            for _ in 0..<100 where starts.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(starts.count == 1 && starts[0] == (2088, false))
+            starts.removeAll()
+            model.choose(row)
+            for _ in 0..<100 where starts.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(starts.count == 1 && starts[0] == (row.port, true))
+            starts.removeAll()
+            model.connect(best: true)
+            for _ in 0..<100 where starts.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(starts.count == 1 && starts[0] == (2088, false) && measured == [2088])
+            starts.removeAll()
+            model.disconnect()
+        }
+        print("PASS transport admission, explicit selection and best-only probes")
     }
 
     static func modelChecks(_ sub: Subscription) throws {
@@ -185,6 +226,15 @@ enum ManualProfileChecks {
         model.networkDidChange(internet: true, type: "Ethernet", interfaces: "b", linkChanged: true)
         precondition(model.requested && model.selected == nil)
         model.disconnect()
+        for locked in [SwitchMode.off, .automatic] {
+            model.switchMode = locked
+            model.choose(manual[2])
+            model.toggle()
+            model.willSleep()
+            model.didWake()
+            precondition(!model.requested && model.selected == manual[2])
+        }
+        model.switchMode = .always
         for rows in [manual, []] {
             let reduced = try cached(rows, expires: sub.expires)
             model.install(reduced)

@@ -122,11 +122,14 @@ struct Location: Codable, Identifiable, Equatable, Sendable {
     var reserve: Bool { role == .telegram }
     var moscow: Bool { role == .moscow }
     var country: String? {
+        if moscow { return "RU" }
         let flags = ["🇳🇱": "NL", "🇫🇮": "FI", "🇸🇪": "SE", "🇰🇿": "KZ", "🇷🇺": "RU",
                      "🇩🇪": "DE", "🇫🇷": "FR", "🇵🇱": "PL", "🇬🇧": "GB", "🇺🇸": "US", "🇹🇷": "TR"]
-        if let match = flags.first(where: { name.contains($0.key) }) { return match.value }
-        let countries = ["финлянд": "FI", "швеци": "SE", "нидерланд": "NL", "казахстан": "KZ", "москва": "RU"]
-        return countries.first(where: { name.localizedCaseInsensitiveContains($0.key) })?.value
+        // The Russian flag and the word Moscow can describe the entry, not the exit.
+        if let match = flags.first(where: { $0.value != "RU" && name.contains($0.key) }) { return match.value }
+        let countries = ["финлянд": "FI", "швеци": "SE", "нидерланд": "NL", "казахстан": "KZ"]
+        if let country = countries.first(where: { name.localizedCaseInsensitiveContains($0.key) }) { return country.value }
+        return name.contains("🇷🇺") ? "RU" : nil
     }
     var flag: String {
         guard let country else { return reserve ? "🆘" : "🌐" }
@@ -252,9 +255,10 @@ struct Subscription: Codable, Sendable {
         }
         let hours = Int(response?.value(forHTTPHeaderField: "Profile-Update-Interval") ?? "") ?? 12
         var subscription = Self(key: key, title: title, expires: expiry.map(Date.init(timeIntervalSince1970:)),
-                    fetched: Date(), interval: Double(max(1, min(hours, 168))) * 3600, mirror: mirror,
-                    locations: Array(locations), used: used, quota: counter("total"),
-                    announcement: news.map { safeLabel($0, limit: 500) }, routes: RouteProfile.parse(response?.value(forHTTPHeaderField: "routing")))
+            fetched: Date(), interval: Double(max(1, min(hours, 168))) * 3600, mirror: mirror,
+            locations: Array(locations), used: used, quota: counter("total"),
+            announcement: news.map { safeLabel($0, limit: 500) },
+            routes: RouteProfile.parse(response?.value(forHTTPHeaderField: "routing")))
         subscription.arrangeLocations()
         return subscription
     }

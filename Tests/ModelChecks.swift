@@ -7,6 +7,7 @@ import Foundation
 struct ModelChecks {
     static func main() async throws {
         try ManualProfileChecks.run()
+        try await ManualProfileChecks.startChecks()
         let model = AmeliaModel(preview: true)
         let raw = (1...3).map { "socks://127.0.0.1:3100\($0)#Twin" }.joined(separator: "\n")
         model.subscription = try Subscription.parse(data: Data(raw.utf8), key: nil)
