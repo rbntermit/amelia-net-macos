@@ -81,7 +81,8 @@ struct HomePage: View {
                         PingLabel(value: model.selected.flatMap { model.measurements[$0.id] })
                         Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(Brand.sky)
                     }
-                    SecondaryText(model.selected?.kind.rawValue ?? "Amelia подберёт доступную локацию")
+                    SecondaryText(model.selected?.kind.rawValue ?? (model.needsManualChoice ?
+                        "Выберите локацию вручную" : "Amelia подберёт доступную локацию"))
                 }
                 .padding(15)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -103,7 +104,11 @@ struct HomePage: View {
             if model.requested, let manual = model.manualLocation, manual.id != model.selected?.id {
                 Button("Вернуться на \(manual.title)") { model.choose(manual, back: true) }.buttonStyle(.link)
             }
-            if model.selected?.reserve == true, model.subscription?.expired != true {
+            if model.needsManualChoice && !model.pickedManually {
+                Button("Нет локаций для автоподключения. Выбрать вручную…") { model.screen = .locations }
+                    .buttonStyle(.link)
+            }
+            if model.selected?.reserve == true {
                 HStack {
                     SecondaryText("Резервная локация для Telegram")
                     Spacer()
@@ -221,7 +226,10 @@ struct LocationsPage: View {
                 }.font(.caption).foregroundStyle(Brand.muted)
             }
             SpeedResults(model: model, compact: false)
-            if filtered.isEmpty { SecondaryText(model.locations.isEmpty ? "Импортируйте подписку, чтобы увидеть локации." : "Локации не найдены.") }
+            if filtered.isEmpty {
+                SecondaryText(model.subscription == nil ? "Импортируйте подписку, чтобы увидеть локации." :
+                              model.locations.isEmpty ? "В подписке нет локаций. Обновите список." : "Локации не найдены.")
+            }
             LazyVStack(spacing: 7) {
                 ForEach(filtered) { location in
                     locationRow(location)
@@ -244,7 +252,8 @@ struct LocationsPage: View {
                     SecondaryText(location.kind.rawValue + (blocked ? " · Ограничения у провайдера" : ""))
                 }
                 Spacer()
-                if location.reserve { SecondaryText("Только Telegram") }
+                if location.reserve { SecondaryText("Только Telegram · вручную") }
+                else if location.moscow { SecondaryText("Москва · вручную") }
                 PingLabel(value: model.measurements[location.id])
             }
             .padding(.horizontal, 14).padding(.vertical, 9)

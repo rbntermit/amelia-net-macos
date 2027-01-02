@@ -26,11 +26,13 @@ enum Contract {
 }
 
 enum AmeliaError: Error, LocalizedError, Equatable {
+    case noAutomaticLocation
     case invalidKey, unknownKey, invalidProfiles, subscription, keychain, missingCore, core, proxyPermission
     case proxyRecovery, proxyBusy, proxyNotEffective, proxyNeedsUser, vpnUnavailable, vpnPermission, verification, request
 
     var errorDescription: String? {
         switch self {
+        case .noAutomaticLocation: "Нет локаций для автоподключения. Откройте «Локации» и выберите сервер вручную."
         case .invalidKey: "Введите ключ, ссылку подписки или ссылку amelia://key/…"
         case .unknownKey: "Зеркала не нашли этот ключ. Проверьте его или уточните срок подписки."
         case .invalidProfiles: "Поддерживаемые профили VLESS, SOCKS и Hysteria2 в подписке не найдены."
@@ -100,11 +102,25 @@ struct Location: Codable, Identifiable, Equatable, Sendable {
     // Kept in Keychain together with the subscription.
     let outbound: Data
 
-    var reserve: Bool {
-        let value = name.lowercased()
-        return value.contains("резервный") || value.contains("только telegram")
+    // Never trust a cached classification. Recompute from the original profile on import and decode.
+    private enum CodingKeys: String, CodingKey { case id, name, host, port, kind, outbound }
+    fileprivate var resolvedRole: ProfileRole?
+
+    init(id: String, name: String, host: String, port: Int, kind: ProfileKind, outbound: Data) {
+        self.id = id
+        self.name = name
+        self.host = host
+        self.port = port
+        self.kind = kind
+        self.outbound = outbound
     }
-    var moscow: Bool { name.localizedCaseInsensitiveContains("москва") || name.contains("🇷🇺") }
+
+    var role: ProfileRole {
+        resolvedRole ?? ProfileRole.classify(host: host, port: port, name: name, outbound: outbound, amelia: false)
+    }
+    var automatic: Bool { role == .ordinary }
+    var reserve: Bool { role == .telegram }
+    var moscow: Bool { role == .moscow }
     var country: String? {
         let flags = ["🇳🇱": "NL", "🇫🇮": "FI", "🇸🇪": "SE", "🇰🇿": "KZ", "🇷🇺": "RU",
                      "🇩🇪": "DE", "🇫🇷": "FR", "🇵🇱": "PL", "🇬🇧": "GB", "🇺🇸": "US", "🇹🇷": "TR"]
@@ -155,12 +171,31 @@ struct Subscription: Codable, Sendable {
     let fetched: Date
     let interval: TimeInterval
     let mirror: String?
-    let locations: [Location]
+    private(set) var locations: [Location]
     var used: Int64? = nil
     var quota: Int64? = nil
     var announcement: String? = nil
     var routes: RouteProfile?
     var expired: Bool { expires.map { $0 <= Date() } ?? false }
+
+    // Import validates syntax with the offline "check" command, even for a manual-only list.
+    var validationSample: Location? { locations.first(where: \.automatic) ?? locations.last }
+
+    private mutating func arrangeLocations() {
+        let amelia = key != nil || mirror.map(ProfileRole.isAmelia) == true
+        var ordinary = [Location](), moscow = [Location](), telegram = [Location]()
+        for var row in locations {
+            let role = ProfileRole.classify(host: row.host, port: row.port, name: row.name,
+                                            outbound: row.outbound, amelia: amelia)
+            row.resolvedRole = role
+            switch role {
+            case .ordinary: ordinary.append(row)
+            case .moscow: moscow.append(row)
+            case .telegram: telegram.append(row)
+            }
+        }
+        locations = ordinary + moscow + telegram
+    }
 
     static func parse(data: Data, key: String?, response: HTTPURLResponse? = nil, mirror: String? = nil) throws -> Self {
         guard data.count <= 262_144, let input = String(data: data, encoding: .utf8) else {
@@ -216,10 +251,30 @@ struct Subscription: Codable, Sendable {
             return text.map { safeLabel($0) }.flatMap { $0.isEmpty ? nil : $0 }
         }
         let hours = Int(response?.value(forHTTPHeaderField: "Profile-Update-Interval") ?? "") ?? 12
-        return Self(key: key, title: title, expires: expiry.map(Date.init(timeIntervalSince1970:)),
+        var subscription = Self(key: key, title: title, expires: expiry.map(Date.init(timeIntervalSince1970:)),
                     fetched: Date(), interval: Double(max(1, min(hours, 168))) * 3600, mirror: mirror,
                     locations: Array(locations), used: used, quota: counter("total"),
                     announcement: news.map { safeLabel($0, limit: 500) }, routes: RouteProfile.parse(response?.value(forHTTPHeaderField: "routing")))
+        subscription.arrangeLocations()
+        return subscription
+    }
+}
+
+extension Subscription {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(key: try values.decodeIfPresent(String.self, forKey: .key),
+                  title: try values.decodeIfPresent(String.self, forKey: .title),
+                  expires: try values.decodeIfPresent(Date.self, forKey: .expires),
+                  fetched: try values.decode(Date.self, forKey: .fetched),
+                  interval: try values.decode(TimeInterval.self, forKey: .interval),
+                  mirror: try values.decodeIfPresent(String.self, forKey: .mirror),
+                  locations: try values.decode([Location].self, forKey: .locations),
+                  used: try values.decodeIfPresent(Int64.self, forKey: .used),
+                  quota: try values.decodeIfPresent(Int64.self, forKey: .quota),
+                  announcement: try values.decodeIfPresent(String.self, forKey: .announcement),
+                  routes: try values.decodeIfPresent(RouteProfile.self, forKey: .routes))
+        arrangeLocations()
     }
 }
 

@@ -157,20 +157,18 @@ struct OperatorHints: Decodable, Sendable {
 }
 
 enum LocationOrder {
-    static func candidates(_ locations: [Location], expired: Bool) -> [Location] {
-        locations.filter { expired || (!$0.reserve && !$0.moscow) }
+    static func candidates(_ locations: [Location]) -> [Location] {
+        locations.filter(\.automatic)
     }
 
-    static func order(_ locations: [Location], after: Location?, expired: Bool,
+    static func order(_ locations: [Location], after: Location?,
                       measurements: [String: Measurement], quarantine: [String: Date],
                       hints: OperatorHints?, preferred: String?, best: Bool = false, now: Date = Date()) -> [Location] {
-        var source = locations
-        if let after, let index = locations.firstIndex(where: { $0.id == after.id }) {
-            source = Array(locations.dropFirst(index + 1)) + Array(locations.prefix(index))
+        var source = candidates(locations)
+        if let after, let index = source.firstIndex(where: { $0.id == after.id }) {
+            source = Array(source.dropFirst(index + 1)) + Array(source.prefix(index))
         }
         func score(_ location: Location) -> (Int, Int, Int) {
-            guard !location.reserve else { return (7, 0, 0) }
-            guard !location.moscow else { return (6, 0, 0) }
             let last = measurements[location.id].flatMap { (0...900).contains(now.timeIntervalSince($0.at)) ? $0 : nil }
             let blocked = hints?.bad?.contains { $0.matches(location) } == true && last?.milliseconds == nil
             let failed = last != nil && last?.milliseconds == nil
@@ -184,12 +182,12 @@ enum LocationOrder {
             if blocked { return (3, 0, 0) }
             if !best { return (0, 0, 0) }
             if let good = hints?.good?.first(where: { $0.matches(location) }) {
-                return (0, -(good.ok ?? 0), last?.milliseconds ?? Int.max)
+                return (0, -max(0, good.ok ?? 0), last?.milliseconds ?? Int.max)
             }
             if let ms = last?.milliseconds { return (1, ms, 0) }
             return (2, location.id == preferred ? 0 : 1, 0)
         }
-        return candidates(source, expired: expired).enumerated().sorted { lhs, rhs in
+        return source.enumerated().sorted { lhs, rhs in
             let a = score(lhs.element)
             let b = score(rhs.element)
             return a == b ? lhs.offset < rhs.offset : a < b

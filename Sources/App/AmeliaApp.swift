@@ -136,6 +136,9 @@ private struct MenuActions: View {
         Text(model.phase.title)
         Text(model.mode.rawValue)
         if let location = model.selected { Text("\(location.flag) \(location.title)") }
+        if model.needsManualChoice && !model.pickedManually {
+            Button("Выбрать локацию вручную…") { show(.locations) }
+        }
         Divider()
         Button(model.requested ? "Отключить" : "Подключить", action: model.toggle)
             .disabled(!model.requested && (model.locations.isEmpty || !model.ready || model.recoveryNeeded))

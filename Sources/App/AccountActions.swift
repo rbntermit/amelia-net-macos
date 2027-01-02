@@ -196,7 +196,7 @@ extension AmeliaModel {
         if probe {
             guard subscription?.key != nil, mode == .proxy else { return }
             let rows: [[String: Any]] = locations.compactMap { row in
-                guard !row.reserve, let value = measurements[row.id], (0...900).contains(now.timeIntervalSince(value.at)),
+                guard row.automatic, let value = measurements[row.id], (0...900).contains(now.timeIntervalSince(value.at)),
                       row.host.range(of: #"^[a-zA-Z0-9.:-]+$"#, options: .regularExpression) != nil else { return nil }
                 var item: [String: Any] = ["host": row.host, "port": row.port,
                     "ok": value.milliseconds != nil, "stage": value.milliseconds == nil ? "data" : "ok"]

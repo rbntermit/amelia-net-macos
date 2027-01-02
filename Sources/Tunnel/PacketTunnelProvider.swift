@@ -14,6 +14,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         guard let config = options?["configuration"] as? Data, config.count < 1024 * 1024,
+              ProfileRole.allowsTunnel(config: config, role: options?["profileRole"] as? String,
+                                       manual: (options?["manual"] as? NSNumber)?.boolValue == true),
               let resources = Bundle.main.resourceURL else { completionHandler(failure(1)); return }
         queue.async {
             guard !self.running else { completionHandler(self.failure(1)); return }

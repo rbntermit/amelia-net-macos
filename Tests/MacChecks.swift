@@ -39,12 +39,12 @@ struct MacChecks {
         let stamp = Date()
         let first = subscription.locations[0]
         let second = subscription.locations[1]
-        let ordered = LocationOrder.order([first, second], after: nil, expired: false,
+        let ordered = LocationOrder.order([first, second], after: nil,
             measurements: [first.id: Measurement(at: stamp, milliseconds: 85),
                            second.id: Measurement(at: stamp, milliseconds: 42)],
             quarantine: [:], hints: nil, preferred: nil, best: true, now: stamp)
         expect(ordered.first == second, "best uses recent ping")
-        expect(LocationOrder.order([first, second], after: first, expired: false, measurements: [:],
+        expect(LocationOrder.order([first, second], after: first, measurements: [:],
             quarantine: [:], hints: nil, preferred: nil) == [second], "failover rotates in subscription order")
         expect(!SwitchMode.automatic.allows(manual: true, locked: false), "manual switch policy")
         let cleaned = CleanText.report("demo 192.0.2.20 vless://fixture user@example.invalid", key: "demo", limit: 500)
@@ -74,7 +74,7 @@ struct MacChecks {
         expect(SiteResult.label(302) == SiteResult.label(404) && SiteResult.label(403) != SiteResult.label(404)
             && SiteResult.label(429) != SiteResult.label(403) && SiteResult.label(503) != SiteResult.label(204), "service outcomes")
         expect(!SiteResult.gemini("forbidden") && SiteResult.gemini("not available in your country"), "explicit country signal")
-        expect(LocationOrder.order([first, second], after: nil, expired: false,
+        expect(LocationOrder.order([first, second], after: nil,
             measurements: [second.id: Measurement(at: stamp, milliseconds: 1)], quarantine: [:],
             hints: nil, preferred: second.id).first == first, "auto preserves subscription order")
         let additional = try migration()
@@ -100,7 +100,7 @@ struct MacChecks {
         socks://127.0.0.1:23343#Third
         socks://127.0.0.1:23344#%D0%A2%D0%BE%D0%BB%D1%8C%D0%BA%D0%BE%20Telegram
         """.utf8)
-        let rows = try Subscription.parse(data: data, key: nil).locations
+        let rows = try Subscription.parse(data: data, key: "demo").locations
         expect(rows.count == 4 && rows[0].name == rows[1].name && rows[0].id != rows[1].id, "distinct identical names")
         let original = rows.map(\.id)
         let current = rows[1]

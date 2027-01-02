@@ -2,7 +2,7 @@ import Foundation
 
 extension AmeliaModel {
     func updateGeo() async {
-        guard mode == .proxy, !updatingGeo, !speedBusy, let location = selected ?? locations.first else { return }
+        guard mode == .proxy, !updatingGeo, !speedBusy, let location = validationTarget else { return }
         let revision = speedRevision
         updatingGeo = true
         defer { updatingGeo = false }

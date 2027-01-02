@@ -103,7 +103,7 @@ for arch in arm64 x86_64; do
     xcrun swiftc "${swift_args[@]}" -target "$arch-apple-macos$deployment" \
         -module-name AmeliaNet "${shared[@]}" Sources/App/*.swift -o "$slice/AmeliaNet"
     xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos$deployment" -module-name AmeliaWatchdog \
-        Sources/Shared/Subscription.swift Sources/Shared/ProfileConfig.swift Sources/Shared/Storage.swift Sources/Shared/SystemProxy.swift \
+        Sources/Shared/Subscription.swift Sources/Shared/ProfileRole.swift Sources/Shared/ProfileConfig.swift Sources/Shared/Storage.swift Sources/Shared/SystemProxy.swift \
         Sources/Watchdog/main.swift -o "$slice/amelia-proxy-watchdog"
     if [[ "${AMELIA_ENABLE_VPN:-0}" == 1 || "${AMELIA_CHECK_VPN:-0}" == 1 ]]; then
         (
@@ -115,7 +115,7 @@ for arch in arm64 x86_64; do
                 -o "$slice/AmeliaCore.a" .
         )
         xcrun swiftc -swift-version 5 -O -target "$arch-apple-macos$deployment" -module-name AmeliaPacketTunnel \
-            -import-objc-header Sources/Tunnel/CoreBridge.h Sources/Tunnel/*.swift "$slice/AmeliaCore.a" \
+            -import-objc-header Sources/Tunnel/CoreBridge.h Sources/Shared/ProfileRole.swift Sources/Tunnel/*.swift "$slice/AmeliaCore.a" \
             -framework Security -framework CoreFoundation -framework SystemConfiguration \
             -lresolv -o "$slice/$tunnel_id"
     fi

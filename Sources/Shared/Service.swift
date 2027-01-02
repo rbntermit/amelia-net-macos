@@ -161,7 +161,7 @@ enum AmeliaService {
                 guard (200...299).contains(response.statusCode),
                       var fresh = try? Subscription.parse(data: data, key: key, response: response, mirror: mirror) else { continue }
                 fresh.routes = fresh.routes ?? previous?.routes
-                guard let first = fresh.locations.first,
+                guard let first = fresh.validationSample,
                       (try? await CoreCheck.validate(first, routes: fresh.routes, settings: RoutingSettings())) != nil else { continue }
                 return fresh
             }

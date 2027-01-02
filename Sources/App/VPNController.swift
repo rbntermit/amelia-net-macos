@@ -21,7 +21,9 @@ final class VPNController: NSObject, OSSystemExtensionRequestDelegate {
     var connected: Bool { manager?.connection.status == .connected }
     var onApproval: (() -> Void)?
 
-    func start(configuration: Data) async throws {
+    func start(configuration: Data, role: ProfileRole, manual: Bool) async throws {
+        guard ProfileRole.allowsTunnel(config: configuration, role: role.rawValue, manual: manual)
+        else { throw AmeliaError.noAutomaticLocation }
         guard Self.included else { throw AmeliaError.vpnUnavailable }
         if manager == nil { try await activate() }
         try Task.checkCancellation()
@@ -40,7 +42,10 @@ final class VPNController: NSObject, OSSystemExtensionRequestDelegate {
         }
         try Task.checkCancellation()
         self.manager = manager
-        try manager.connection.startVPNTunnel(options: ["configuration": configuration as NSData])
+        try manager.connection.startVPNTunnel(options: [
+            "configuration": configuration as NSData, "profileRole": role.rawValue as NSString,
+            "manual": NSNumber(value: manual)
+        ])
         for attempt in 0..<120 {
             try Task.checkCancellation()
             if connected { return }

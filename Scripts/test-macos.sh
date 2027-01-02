@@ -34,7 +34,7 @@ fi
 xcrun swiftc -swift-version 5 -parse-as-library Sources/Shared/*.swift Tests/MacChecks.swift -o "$work/checks"
 "$work/checks" "$app"
 xcrun swiftc -swift-version 5 -parse-as-library -D AMELIA_MODEL_CHECKS \
-    Sources/Shared/*.swift Sources/App/*.swift Tests/ModelChecks.swift -o "$work/model-checks"
+    Sources/Shared/*.swift Sources/App/*.swift Tests/ModelChecks.swift Tests/ManualProfileChecks.swift -o "$work/model-checks"
 "$work/model-checks"
 
 if [[ -n "${AMELIA_APP:-}" ]]; then
