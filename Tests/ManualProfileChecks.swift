@@ -109,6 +109,7 @@ enum ManualProfileChecks {
         precondition(role("msk1.ameliajustamelia.net", 2072, "Москва") == .telegram)
         precondition(parseProfile(link("msk1.ameliajustamelia.net", 2079, "Вход Москва 🇷🇺 · Швеция"))?.country == "SE")
         precondition(parseProfile(link("msk1.ameliajustamelia.net", 2071, "Швеция"))?.country == "RU")
+        precondition(parseProfile(link("msk1.ameliajustamelia.net", 2079, "🇷🇺 Moscow entry · Sweden"))?.country == "SE")
         precondition(role("188.120.243.206", 8461) == .telegram)
         precondition(role("170.168.151.63", 8473) == .telegram)
         precondition(role("[2a0a:2b41:7:8f88:0:0:0:0]", 8473) == .telegram)
@@ -195,7 +196,9 @@ enum ManualProfileChecks {
                 precondition(chosen.count == (maySwitch ? 14 : 1))
                 for best in [false, true] {
                     let auto = model.connectionCandidates(after: nil, best: best, maySwitch: maySwitch, explicit: nil)
-                    precondition(auto.first == normal && auto.allSatisfy(\.automatic))
+                    precondition(auto.allSatisfy(\.automatic))
+                    if maySwitch { precondition(auto.first == normal) }
+                    else { precondition(auto.isEmpty) }
                     let retry = model.connectionCandidates(after: row, best: best, maySwitch: maySwitch, explicit: nil)
                     precondition(retry.allSatisfy(\.automatic))
                 }
@@ -212,6 +215,7 @@ enum ManualProfileChecks {
         }
         model.restoreChoice(savedID: normal.id, name: nil, manualID: manual[0].id, manualName: nil)
         precondition(model.selected == normal && !model.pickedManually)
+        precondition(model.connectionCandidates(after: normal, best: false, maySwitch: false, explicit: nil) == [normal])
         model.restoreChoice(savedID: "old", name: "Twin", manualID: "old", manualName: "Twin")
         precondition(model.selected == nil && model.manualLocation == nil)
         model.choose(manual[0])

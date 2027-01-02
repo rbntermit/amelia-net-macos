@@ -764,7 +764,10 @@ final class AmeliaModel: ObservableObject {
             locations.contains(row) && (row.automatic || (row == explicit && row == manualLocation)) ? row : nil
         }
         if !maySwitch, let first { return [first] }
-        if !maySwitch, failed != nil { return [] }
+        // A locked ordinary exit can retry itself. A manual-only exit needs a new user action.
+        if !maySwitch, let selected, locations.contains(selected) {
+            return selected.automatic ? [selected] : []
+        }
         let following = LocationOrder.order(locations, after: failed ?? first,
             measurements: measurements, quarantine: quarantine, hints: hints,
             preferred: defaults?.string(forKey: "preferred-" + networkKey), best: best)

@@ -2,8 +2,8 @@ import CryptoKit
 import Foundation
 
 enum Contract {
-    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.6"
-    static let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 7
+    static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.7"
+    static let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 8
     static let xray = "26.12.31"
     static let mirrors = [
         "msk1.ameliajustamelia.com", "msk2.ameliajustamelia.com", "spb1.ameliajustamelia.com",
@@ -127,7 +127,8 @@ struct Location: Codable, Identifiable, Equatable, Sendable {
                      "🇩🇪": "DE", "🇫🇷": "FR", "🇵🇱": "PL", "🇬🇧": "GB", "🇺🇸": "US", "🇹🇷": "TR"]
         // The Russian flag and the word Moscow can describe the entry, not the exit.
         if let match = flags.first(where: { $0.value != "RU" && name.contains($0.key) }) { return match.value }
-        let countries = ["финлянд": "FI", "швеци": "SE", "нидерланд": "NL", "казахстан": "KZ"]
+        let countries = ["финлянд": "FI", "швеци": "SE", "нидерланд": "NL", "казахстан": "KZ",
+                         "finland": "FI", "sweden": "SE", "netherlands": "NL", "kazakhstan": "KZ"]
         if let country = countries.first(where: { name.localizedCaseInsensitiveContains($0.key) }) { return country.value }
         return name.contains("🇷🇺") ? "RU" : nil
     }
